@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="108" fill="#0F2942"/>
+  <path d="M40 340 C140 260, 220 380, 320 300 S440 260, 480 290" fill="none" stroke="#0369A1" stroke-width="18" opacity="0.45"/>
+  <path d="M40 380 C160 310, 240 420, 340 340 S450 300, 480 330" fill="none" stroke="#38BDF8" stroke-width="10" opacity="0.3"/>
+  <text x="256" y="315" font-family="Inter,Arial,sans-serif" font-size="210" font-weight="800" fill="#FFFFFF" text-anchor="middle" letter-spacing="-8">AJ</text>
+</svg>

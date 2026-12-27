@@ -1,0 +1,17 @@
+{
+  "name": "Arash Jalilzade — CV",
+  "short_name": "AJ Resume",
+  "description": "Chemical Engineering / Process Design | CFD & Process Engineer",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#FFFFFF",
+  "theme_color": "#0F2942",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "192x192 512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

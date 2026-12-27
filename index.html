@@ -1,0 +1,2519 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr"><head><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const SCROLL_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
+  ]);
+  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  // An element absorbs the key only if it both overflows on the axis being
+  // scrolled and is configured to scroll on that axis. The cheap dimension
+  // test runs first because getComputedStyle forces a style recalc, and this
+  // runs on every keypress. Each axis is read from its own longhand: the
+  // 'overflow' shorthand serializes as two values when the axes differ, which
+  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
+  function canScroll(node, horizontal) {
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth
+                                 : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    const style = window.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  // Walks up from the event target so nested scrollers keep their behavior.
+  // <body> is included because pages that pin the root height make it the
+  // scroll container.
+  function hasScrollableAncestor(target, horizontal) {
+    let node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    if (event.defaultPrevented) return;
+    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
+    // reserved for shortcuts, so none of them are scroll intent.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+    const target = event.target;
+    if (isTextEntryTarget(target)) return;
+
+    // Anything that can still absorb the scroll gets to keep it.
+    const horizontal = HORIZONTAL_KEYS.has(event.key);
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(target, horizontal)) return;
+
+    event.preventDefault();
+  }, {capture: true, passive: false});
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.5-flash-lite","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview","gemini-3.8-flash"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Arash Jalilzade — Chemical Engineer &amp; CFD Portfolio</title>
+
+  <!-- Primary Meta & SEO -->
+  <meta name="description" content="Arash Jalilzade — M.Sc. Student in Chemical Engineering (Process Design) at University of Tehran | CFD &amp; Process Engineer | Ranked 1st at IUST (GPA 3.93/4.0).">
+  <meta name="author" content="Arash Jalilzade">
+  <meta name="keywords" content="Arash Jalilzade, Chemical Engineering, Process Design, CFD, ANSYS Fluent, OpenFOAM, COMSOL, University of Tehran, IUST">
+
+  <!-- PWA Meta Tags -->
+  <meta name="theme-color" content="#0F2942">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="AJ Resume">
+  <meta name="mobile-web-app-capable" content="yes">
+
+  <!-- Open Graph / Social Sharing Tags -->
+  <meta property="og:type" content="profile">
+  <meta property="og:title" content="Arash Jalilzade — Chemical Engineer &amp; CFD Specialist">
+  <meta property="og:description" content="M.Sc. Student in Process Design (University of Tehran). Ranked 1st in B.Sc. ChemEng at IUST. Experienced in CFD (ANSYS Fluent, OpenFOAM, COMSOL), Multiphase Modeling &amp; Process Control.">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:locale:alternate" content="fa_IR">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="Arash Jalilzade — Digital Resume &amp; Academic Portfolio">
+  <meta name="twitter:description" content="Chemical Engineer | Process Design | CFD Simulation (ANSYS Fluent, OpenFOAM, COMSOL).">
+
+  <!-- Google Fonts: Inter (EN) & Vazirmatn (FA) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&amp;family=Vazirmatn:wght@300;400;500;600;700;800&amp;display=swap" rel="stylesheet">
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            navy: {
+              DEFAULT: '#0F2942',
+              light: '#163A5C',
+              dark: '#091A2B',
+            },
+            steel: {
+              DEFAULT: '#0369A1',
+              light: '#0284C7',
+              dark: '#075985',
+            }
+          },
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+            fa: ['Vazirmatn', 'Tahoma', 'system-ui', 'sans-serif'],
+          }
+        }
+      }
+    };
+  </script>
+
+  <!-- Inline Favicon SVG -->
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='40' fill='%230F2942'/%3E%3Cpath d='M20 130 Q60 95 96 125 T172 115' fill='none' stroke='%230369A1' stroke-width='6' opacity='0.5'/%3E%3Ctext x='96' y='118' font-family='Inter,Arial,sans-serif' font-size='78' font-weight='800' fill='%23FFFFFF' text-anchor='middle' letter-spacing='-2'%3EAJ%3C/text%3E%3C/svg%3E">
+
+  <style>
+    /* Smooth scrolling & font switching */
+    html {
+      scroll-behavior: smooth;
+      scroll-padding-top: 84px;
+    }
+    body {
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+    html[lang="fa"] body {
+      font-family: 'Vazirmatn', Tahoma, system-ui, sans-serif;
+    }
+
+    /* Subtle scrollbar */
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #CBD5E1; border-radius: 999px; }
+    .dark ::-webkit-scrollbar-thumb { background: #334155; }
+
+    /* Modal transitions */
+    .modal-backdrop {
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease;
+    }
+    .modal-backdrop.open {
+      opacity: 1;
+      pointer-events: auto;
+    }
+    .modal-panel {
+      transform: translateY(12px) scale(0.98);
+      transition: transform 0.2s ease, opacity 0.2s ease;
+    }
+    .modal-backdrop.open .modal-panel {
+      transform: translateY(0) scale(1);
+    }
+
+    /* Print / PDF Stylesheet - Crisp Academic Black & White CV */
+    @media print {
+      @page {
+        margin: 12mm 14mm;
+        size: A4 portrait;
+      }
+      body {
+        background: #FFFFFF !important;
+        color: #000000 !important;
+        font-size: 9.5pt !important;
+        line-height: 1.4 !important;
+      }
+      .dark body, body.dark {
+        background: #FFFFFF !important;
+        color: #000000 !important;
+      }
+      .no-print,
+      header#top-nav,
+      nav#mobile-bottom-nav,
+      .modal-backdrop,
+      #toast-container,
+      .copy-btn,
+      #skill-filters,
+      .streamline-bg {
+        display: none !important;
+      }
+      main {
+        padding: 0 !important;
+        margin: 0 !important;
+        max-width: 100% !important;
+      }
+      section {
+        margin-bottom: 14px !important;
+        page-break-inside: avoid;
+      }
+      .print-card {
+        border: none !important;
+        box-shadow: none !important;
+        background: transparent !important;
+        padding: 6px 0 !important;
+        margin: 0 !important;
+      }
+      .print-border-b {
+        border-bottom: 1.2pt solid #000000 !important;
+        padding-bottom: 3px !important;
+        margin-bottom: 8px !important;
+      }
+      .print-kpi {
+        border: 0.75pt solid #94A3B8 !important;
+        background: #FFFFFF !important;
+        padding: 6px !important;
+      }
+      .print-badge {
+        border: 0.6pt solid #64748B !important;
+        background: #FFFFFF !important;
+        color: #000000 !important;
+        padding: 1px 6px !important;
+      }
+      * {
+        color: #000000 !important;
+        box-shadow: none !important;
+      }
+      a {
+        text-decoration: none !important;
+      }
+      #hero-card {
+        border: none !important;
+        border-bottom: 2pt solid #000000 !important;
+        border-radius: 0 !important;
+        padding: 0 0 12px 0 !important;
+        background: #FFFFFF !important;
+      }
+      .timeline-line {
+        border-color: #94A3B8 !important;
+      }
+      .timeline-dot {
+        background: #000000 !important;
+        border-color: #000000 !important;
+      }
+    }
+  </style>
+<style>*, ::before, ::after{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/* ! tailwindcss v3.4.17 | MIT License | https://tailwindcss.com */*,::after,::before{box-sizing:border-box;border-width:0;border-style:solid;border-color:#e5e7eb}::after,::before{--tw-content:''}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;tab-size:4;font-family:Inter, system-ui, -apple-system, sans-serif;font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0;padding:0}legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.pointer-events-none{pointer-events:none}.fixed{position:fixed}.absolute{position:absolute}.relative{position:relative}.sticky{position:sticky}.inset-0{inset:0px}.inset-x-0{left:0px;right:0px}.-end-6{inset-inline-end:-1.5rem}.-top-6{top:-1.5rem}.bottom-0{bottom:0px}.bottom-20{bottom:5rem}.left-1\/2{left:50%}.top-0{top:0px}.-start-\[31px\]{inset-inline-start:-31px}.top-1\.5{top:0.375rem}.z-10{z-index:10}.z-40{z-index:40}.z-50{z-index:50}.z-\[60\]{z-index:60}.mx-auto{margin-left:auto;margin-right:auto}.mb-1{margin-bottom:0.25rem}.mb-3{margin-bottom:0.75rem}.mb-4{margin-bottom:1rem}.mb-5{margin-bottom:1.25rem}.ms-2{margin-inline-start:0.5rem}.mt-0\.5{margin-top:0.125rem}.mt-2{margin-top:0.5rem}.mt-6{margin-top:1.5rem}.mb-2{margin-bottom:0.5rem}.mt-1{margin-top:0.25rem}.mt-1\.5{margin-top:0.375rem}.block{display:block}.inline-block{display:inline-block}.flex{display:flex}.inline-flex{display:inline-flex}.grid{display:grid}.hidden{display:none}.h-1\.5{height:0.375rem}.h-14{height:3.5rem}.h-16{height:4rem}.h-2{height:0.5rem}.h-3\.5{height:0.875rem}.h-4{height:1rem}.h-40{height:10rem}.h-64{height:16rem}.h-9{height:2.25rem}.h-3{height:0.75rem}.h-6{height:1.5rem}.h-36{height:9rem}.w-1\.5{width:0.375rem}.w-16{width:4rem}.w-2{width:0.5rem}.w-3\.5{width:0.875rem}.w-4{width:1rem}.w-40{width:10rem}.w-80{width:20rem}.w-9{width:2.25rem}.w-full{width:100%}.w-3{width:0.75rem}.w-6{width:1.5rem}.w-36{width:9rem}.max-w-5xl{max-width:64rem}.max-w-lg{max-width:32rem}.max-w-md{max-width:28rem}.max-w-sm{max-width:24rem}.flex-1{flex:1 1 0%}.shrink-0{flex-shrink:0}.-translate-x-1\/2{--tw-translate-x:-50%;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.translate-y-2{--tw-translate-y:0.5rem;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.list-disc{list-style-type:disc}.grid-cols-1{grid-template-columns:repeat(1, minmax(0, 1fr))}.grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.grid-cols-5{grid-template-columns:repeat(5, minmax(0, 1fr))}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.items-start{align-items:flex-start}.items-center{align-items:center}.justify-center{justify-content:center}.justify-between{justify-content:space-between}.gap-0\.5{gap:0.125rem}.gap-1{gap:0.25rem}.gap-1\.5{gap:0.375rem}.gap-2{gap:0.5rem}.gap-2\.5{gap:0.625rem}.gap-3{gap:0.75rem}.gap-4{gap:1rem}.gap-5{gap:1.25rem}.gap-6{gap:1.5rem}.gap-8{gap:2rem}.gap-x-4{column-gap:1rem}.gap-y-2{row-gap:0.5rem}.space-y-2 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.5rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.5rem * var(--tw-space-y-reverse))}.space-y-3 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.75rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.75rem * var(--tw-space-y-reverse))}.space-y-3\.5 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.875rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.875rem * var(--tw-space-y-reverse))}.space-y-4 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1rem * var(--tw-space-y-reverse))}.space-y-6 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1.5rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1.5rem * var(--tw-space-y-reverse))}.space-y-8 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(2rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(2rem * var(--tw-space-y-reverse))}.space-y-1 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.25rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.25rem * var(--tw-space-y-reverse))}.self-start{align-self:flex-start}.overflow-hidden{overflow:hidden}.rounded{border-radius:0.25rem}.rounded-2xl{border-radius:1rem}.rounded-full{border-radius:9999px}.rounded-lg{border-radius:0.5rem}.rounded-md{border-radius:0.375rem}.rounded-xl{border-radius:0.75rem}.border{border-width:1px}.border-4{border-width:4px}.border-2{border-width:2px}.border-b{border-bottom-width:1px}.border-s-2{border-inline-start-width:2px}.border-t{border-top-width:1px}.border-dashed{border-style:dashed}.border-emerald-200{--tw-border-opacity:1;border-color:rgb(167 243 208 / var(--tw-border-opacity, 1))}.border-slate-100{--tw-border-opacity:1;border-color:rgb(241 245 249 / var(--tw-border-opacity, 1))}.border-slate-200{--tw-border-opacity:1;border-color:rgb(226 232 240 / var(--tw-border-opacity, 1))}.border-steel\/40{border-color:rgb(3 105 161 / 0.4)}.border-steel\/50{border-color:rgb(3 105 161 / 0.5)}.border-white{--tw-border-opacity:1;border-color:rgb(255 255 255 / var(--tw-border-opacity, 1))}.bg-emerald-50{--tw-bg-opacity:1;background-color:rgb(236 253 245 / var(--tw-bg-opacity, 1))}.bg-emerald-500{--tw-bg-opacity:1;background-color:rgb(16 185 129 / var(--tw-bg-opacity, 1))}.bg-navy{--tw-bg-opacity:1;background-color:rgb(15 41 66 / var(--tw-bg-opacity, 1))}.bg-sky-50\/70{background-color:rgb(240 249 255 / 0.7)}.bg-slate-50{--tw-bg-opacity:1;background-color:rgb(248 250 252 / var(--tw-bg-opacity, 1))}.bg-slate-900{--tw-bg-opacity:1;background-color:rgb(15 23 42 / var(--tw-bg-opacity, 1))}.bg-slate-900\/60{background-color:rgb(15 23 42 / 0.6)}.bg-steel{--tw-bg-opacity:1;background-color:rgb(3 105 161 / var(--tw-bg-opacity, 1))}.bg-white{--tw-bg-opacity:1;background-color:rgb(255 255 255 / var(--tw-bg-opacity, 1))}.bg-white\/90{background-color:rgb(255 255 255 / 0.9)}.bg-white\/95{background-color:rgb(255 255 255 / 0.95)}.bg-navy\/10{background-color:rgb(15 41 66 / 0.1)}.bg-sky-50{--tw-bg-opacity:1;background-color:rgb(240 249 255 / var(--tw-bg-opacity, 1))}.bg-slate-100{--tw-bg-opacity:1;background-color:rgb(241 245 249 / var(--tw-bg-opacity, 1))}.bg-slate-50\/50{background-color:rgb(248 250 252 / 0.5)}.bg-slate-50\/60{background-color:rgb(248 250 252 / 0.6)}.bg-slate-50\/70{background-color:rgb(248 250 252 / 0.7)}.p-1{padding:0.25rem}.p-3{padding:0.75rem}.p-4{padding:1rem}.p-5{padding:1.25rem}.p-6{padding:1.5rem}.p-1\.5{padding:0.375rem}.p-3\.5{padding:0.875rem}.px-2{padding-left:0.5rem;padding-right:0.5rem}.px-2\.5{padding-left:0.625rem;padding-right:0.625rem}.px-3{padding-left:0.75rem;padding-right:0.75rem}.px-3\.5{padding-left:0.875rem;padding-right:0.875rem}.px-4{padding-left:1rem;padding-right:1rem}.px-5{padding-left:1.25rem;padding-right:1.25rem}.py-0\.5{padding-top:0.125rem;padding-bottom:0.125rem}.py-1\.5{padding-top:0.375rem;padding-bottom:0.375rem}.py-2{padding-top:0.5rem;padding-bottom:0.5rem}.py-3{padding-top:0.75rem;padding-bottom:0.75rem}.py-3\.5{padding-top:0.875rem;padding-bottom:0.875rem}.py-4{padding-top:1rem;padding-bottom:1rem}.py-1{padding-top:0.25rem;padding-bottom:0.25rem}.py-2\.5{padding-top:0.625rem;padding-bottom:0.625rem}.pb-2{padding-bottom:0.5rem}.pb-20{padding-bottom:5rem}.pb-\[env\(safe-area-inset-bottom\)\]{padding-bottom:env(safe-area-inset-bottom)}.ps-5{padding-inline-start:1.25rem}.ps-6{padding-inline-start:1.5rem}.pt-2{padding-top:0.5rem}.pt-5{padding-top:1.25rem}.pt-6{padding-top:1.5rem}.text-center{text-align:center}.text-justify{text-align:justify}.text-start{text-align:start}.text-2xl{font-size:1.5rem;line-height:2rem}.text-\[10px\]{font-size:10px}.text-\[11px\]{font-size:11px}.text-base{font-size:1rem;line-height:1.5rem}.text-sm{font-size:0.875rem;line-height:1.25rem}.text-xs{font-size:0.75rem;line-height:1rem}.font-bold{font-weight:700}.font-extrabold{font-weight:800}.font-medium{font-weight:500}.font-semibold{font-weight:600}.uppercase{text-transform:uppercase}.leading-relaxed{line-height:1.625}.leading-tight{line-height:1.25}.leading-snug{line-height:1.375}.tracking-tight{letter-spacing:-0.025em}.tracking-wider{letter-spacing:0.05em}.text-emerald-700{--tw-text-opacity:1;color:rgb(4 120 87 / var(--tw-text-opacity, 1))}.text-navy{--tw-text-opacity:1;color:rgb(15 41 66 / var(--tw-text-opacity, 1))}.text-slate-400{--tw-text-opacity:1;color:rgb(148 163 184 / var(--tw-text-opacity, 1))}.text-slate-500{--tw-text-opacity:1;color:rgb(100 116 139 / var(--tw-text-opacity, 1))}.text-slate-600{--tw-text-opacity:1;color:rgb(71 85 105 / var(--tw-text-opacity, 1))}.text-slate-700{--tw-text-opacity:1;color:rgb(51 65 85 / var(--tw-text-opacity, 1))}.text-slate-800{--tw-text-opacity:1;color:rgb(30 41 59 / var(--tw-text-opacity, 1))}.text-slate-900{--tw-text-opacity:1;color:rgb(15 23 42 / var(--tw-text-opacity, 1))}.text-steel{--tw-text-opacity:1;color:rgb(3 105 161 / var(--tw-text-opacity, 1))}.text-steel\/\[0\.06\]{color:rgb(3 105 161 / 0.06)}.text-white{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.underline{-webkit-text-decoration-line:underline;text-decoration-line:underline}.underline-offset-2{text-underline-offset:2px}.opacity-0{opacity:0}.shadow-2xl{--tw-shadow:0 25px 50px -12px rgb(0 0 0 / 0.25);--tw-shadow-colored:0 25px 50px -12px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-sm{--tw-shadow:0 1px 2px 0 rgb(0 0 0 / 0.05);--tw-shadow-colored:0 1px 2px 0 var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-lg{--tw-shadow:0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 10px 15px -3px var(--tw-shadow-color), 0 4px 6px -4px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.backdrop-blur-md{--tw-backdrop-blur:blur(12px);-webkit-backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia);backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia)}.transition-colors{transition-property:color, background-color, border-color, fill, stroke, -webkit-text-decoration-color;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, -webkit-text-decoration-color;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.transition-all{transition-property:all;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.duration-200{transition-duration:200ms}.duration-300{transition-duration:300ms}.hover\:border-steel:hover{--tw-border-opacity:1;border-color:rgb(3 105 161 / var(--tw-border-opacity, 1))}.hover\:bg-blue-50:hover{--tw-bg-opacity:1;background-color:rgb(239 246 255 / var(--tw-bg-opacity, 1))}.hover\:bg-emerald-50:hover{--tw-bg-opacity:1;background-color:rgb(236 253 245 / var(--tw-bg-opacity, 1))}.hover\:bg-navy-light:hover{--tw-bg-opacity:1;background-color:rgb(22 58 92 / var(--tw-bg-opacity, 1))}.hover\:bg-sky-100:hover{--tw-bg-opacity:1;background-color:rgb(224 242 254 / var(--tw-bg-opacity, 1))}.hover\:bg-sky-50:hover{--tw-bg-opacity:1;background-color:rgb(240 249 255 / var(--tw-bg-opacity, 1))}.hover\:bg-sky-50\/50:hover{background-color:rgb(240 249 255 / 0.5)}.hover\:bg-slate-100:hover{--tw-bg-opacity:1;background-color:rgb(241 245 249 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-50:hover{--tw-bg-opacity:1;background-color:rgb(248 250 252 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-800:hover{--tw-bg-opacity:1;background-color:rgb(30 41 59 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-200:hover{--tw-bg-opacity:1;background-color:rgb(226 232 240 / var(--tw-bg-opacity, 1))}.hover\:text-blue-700:hover{--tw-text-opacity:1;color:rgb(29 78 216 / var(--tw-text-opacity, 1))}.hover\:text-emerald-700:hover{--tw-text-opacity:1;color:rgb(4 120 87 / var(--tw-text-opacity, 1))}.hover\:text-navy:hover{--tw-text-opacity:1;color:rgb(15 41 66 / var(--tw-text-opacity, 1))}.hover\:text-sky-700:hover{--tw-text-opacity:1;color:rgb(3 105 161 / var(--tw-text-opacity, 1))}.hover\:text-steel:hover{--tw-text-opacity:1;color:rgb(3 105 161 / var(--tw-text-opacity, 1))}.hover\:underline:hover{-webkit-text-decoration-line:underline;text-decoration-line:underline}.focus\:outline-none:focus{outline:2px solid transparent;outline-offset:2px}.focus\:ring-2:focus{--tw-ring-offset-shadow:var(--tw-ring-inset) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color);--tw-ring-shadow:var(--tw-ring-inset) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color);box-shadow:var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow, 0 0 #0000)}.focus\:ring-steel:focus{--tw-ring-opacity:1;--tw-ring-color:rgb(3 105 161 / var(--tw-ring-opacity, 1))}.group:hover .group-hover\:bg-steel{--tw-bg-opacity:1;background-color:rgb(3 105 161 / var(--tw-bg-opacity, 1))}.dark\:block:is(.dark *){display:block}.dark\:hidden:is(.dark *){display:none}.dark\:border-emerald-800:is(.dark *){--tw-border-opacity:1;border-color:rgb(6 95 70 / var(--tw-border-opacity, 1))}.dark\:border-slate-700:is(.dark *){--tw-border-opacity:1;border-color:rgb(51 65 85 / var(--tw-border-opacity, 1))}.dark\:border-slate-800:is(.dark *){--tw-border-opacity:1;border-color:rgb(30 41 59 / var(--tw-border-opacity, 1))}.dark\:border-slate-950:is(.dark *){--tw-border-opacity:1;border-color:rgb(2 6 23 / var(--tw-border-opacity, 1))}.dark\:bg-emerald-950\/60:is(.dark *){background-color:rgb(2 44 34 / 0.6)}.dark\:bg-sky-950\/30:is(.dark *){background-color:rgb(8 47 73 / 0.3)}.dark\:bg-slate-800:is(.dark *){--tw-bg-opacity:1;background-color:rgb(30 41 59 / var(--tw-bg-opacity, 1))}.dark\:bg-slate-900:is(.dark *){--tw-bg-opacity:1;background-color:rgb(15 23 42 / var(--tw-bg-opacity, 1))}.dark\:bg-slate-950:is(.dark *){--tw-bg-opacity:1;background-color:rgb(2 6 23 / var(--tw-bg-opacity, 1))}.dark\:bg-slate-950\/90:is(.dark *){background-color:rgb(2 6 23 / 0.9)}.dark\:bg-slate-950\/95:is(.dark *){background-color:rgb(2 6 23 / 0.95)}.dark\:bg-steel:is(.dark *){--tw-bg-opacity:1;background-color:rgb(3 105 161 / var(--tw-bg-opacity, 1))}.dark\:bg-white:is(.dark *){--tw-bg-opacity:1;background-color:rgb(255 255 255 / var(--tw-bg-opacity, 1))}.dark\:bg-sky-950\/40:is(.dark *){background-color:rgb(8 47 73 / 0.4)}.dark\:bg-slate-900\/70:is(.dark *){background-color:rgb(15 23 42 / 0.7)}.dark\:bg-steel\/20:is(.dark *){background-color:rgb(3 105 161 / 0.2)}.dark\:text-emerald-300:is(.dark *){--tw-text-opacity:1;color:rgb(110 231 183 / var(--tw-text-opacity, 1))}.dark\:text-sky-300:is(.dark *){--tw-text-opacity:1;color:rgb(125 211 252 / var(--tw-text-opacity, 1))}.dark\:text-sky-400:is(.dark *){--tw-text-opacity:1;color:rgb(56 189 248 / var(--tw-text-opacity, 1))}.dark\:text-slate-100:is(.dark *){--tw-text-opacity:1;color:rgb(241 245 249 / var(--tw-text-opacity, 1))}.dark\:text-slate-200:is(.dark *){--tw-text-opacity:1;color:rgb(226 232 240 / var(--tw-text-opacity, 1))}.dark\:text-slate-300:is(.dark *){--tw-text-opacity:1;color:rgb(203 213 225 / var(--tw-text-opacity, 1))}.dark\:text-slate-400:is(.dark *){--tw-text-opacity:1;color:rgb(148 163 184 / var(--tw-text-opacity, 1))}.dark\:text-slate-900:is(.dark *){--tw-text-opacity:1;color:rgb(15 23 42 / var(--tw-text-opacity, 1))}.dark\:text-steel\/\[0\.12\]:is(.dark *){color:rgb(3 105 161 / 0.12)}.dark\:text-white:is(.dark *){--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.dark\:hover\:bg-blue-950\/30:hover:is(.dark *){background-color:rgb(23 37 84 / 0.3)}.dark\:hover\:bg-emerald-950\/30:hover:is(.dark *){background-color:rgb(2 44 34 / 0.3)}.dark\:hover\:bg-sky-900\/40:hover:is(.dark *){background-color:rgb(12 74 110 / 0.4)}.dark\:hover\:bg-sky-950\/20:hover:is(.dark *){background-color:rgb(8 47 73 / 0.2)}.dark\:hover\:bg-sky-950\/30:hover:is(.dark *){background-color:rgb(8 47 73 / 0.3)}.dark\:hover\:bg-sky-950\/40:hover:is(.dark *){background-color:rgb(8 47 73 / 0.4)}.dark\:hover\:bg-slate-100:hover:is(.dark *){--tw-bg-opacity:1;background-color:rgb(241 245 249 / var(--tw-bg-opacity, 1))}.dark\:hover\:bg-slate-800:hover:is(.dark *){--tw-bg-opacity:1;background-color:rgb(30 41 59 / var(--tw-bg-opacity, 1))}.dark\:hover\:bg-steel-light:hover:is(.dark *){--tw-bg-opacity:1;background-color:rgb(2 132 199 / var(--tw-bg-opacity, 1))}.dark\:hover\:text-white:hover:is(.dark *){--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}@media (min-width: 640px){.sm\:block{display:block}.sm\:inline-flex{display:inline-flex}.sm\:h-20{height:5rem}.sm\:w-20{width:5rem}.sm\:grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.sm\:grid-cols-4{grid-template-columns:repeat(4, minmax(0, 1fr))}.sm\:flex-row{flex-direction:row}.sm\:items-start{align-items:flex-start}.sm\:items-center{align-items:center}.sm\:gap-2{gap:0.5rem}.sm\:gap-4{gap:1rem}.sm\:space-y-10 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(2.5rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(2.5rem * var(--tw-space-y-reverse))}.sm\:p-8{padding:2rem}.sm\:p-5{padding:1.25rem}.sm\:px-6{padding-left:1.5rem;padding-right:1.5rem}.sm\:pt-10{padding-top:2.5rem}.sm\:text-3xl{font-size:1.875rem;line-height:2.25rem}.sm\:text-\[15px\]{font-size:15px}.sm\:text-base{font-size:1rem;line-height:1.5rem}.sm\:text-lg{font-size:1.125rem;line-height:1.75rem}.sm\:text-sm{font-size:0.875rem;line-height:1.25rem}.sm\:text-xs{font-size:0.75rem;line-height:1rem}}@media (min-width: 768px){.md\:bottom-6{bottom:1.5rem}.md\:inline{display:inline}.md\:hidden{display:none}.md\:grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.md\:flex-row{flex-direction:row}.md\:items-start{align-items:flex-start}.md\:pb-12{padding-bottom:3rem}}@media (min-width: 1024px){.lg\:col-span-5{grid-column:span 5 / span 5}.lg\:col-span-7{grid-column:span 7 / span 7}.lg\:flex{display:flex}.lg\:hidden{display:none}.lg\:grid-cols-1{grid-template-columns:repeat(1, minmax(0, 1fr))}.lg\:grid-cols-12{grid-template-columns:repeat(12, minmax(0, 1fr))}.lg\:grid-cols-4{grid-template-columns:repeat(4, minmax(0, 1fr))}}</style><link rel="manifest" href="blob:https://683t84jk40gpgkt7tkclo2355zqjfjtegxta944atyo0886008-h1045175073.scf.usercontent.goog/50bffd90-826f-4b7c-808a-fc3db61963f4"></head>
+<body class="bg-white text-slate-900 dark:bg-slate-950 dark:text-slate-100 transition-colors duration-200 pb-20 md:pb-12">
+
+  <!-- Sticky Top Navigation Bar -->
+  <header id="top-nav" class="no-print sticky top-0 z-40 bg-white/90 dark:bg-slate-950/90 backdrop-blur-md border-b border-slate-200 dark:border-slate-800">
+    <div class="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-2">
+      <!-- Brand / Monogram -->
+      <a href="#top" class="flex items-center gap-2.5 shrink-0 group">
+        <span class="w-9 h-9 rounded-xl bg-navy text-white flex items-center justify-center font-bold text-sm tracking-tight shadow-sm group-hover:bg-steel transition-colors">
+          AJ
+        </span>
+        <div class="hidden sm:block leading-tight">
+          <div id="nav-name" class="text-sm font-bold text-navy dark:text-white">Arash Jalilzade</div>
+          <div id="nav-status-pill" class="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+            <span id="status-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+            <span id="status-text">Online</span>
+          </div>
+        </div>
+      </a>
+
+      <!-- Desktop Section Links -->
+      <nav class="hidden lg:flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300" id="desktop-nav-links">
+        <a href="#summary" data-i18n="navSummary" class="nav-link px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors">Summary</a>
+        <a href="#experience" data-i18n="navExperience" class="nav-link px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors">Experience</a>
+        <a href="#research" data-i18n="navResearch" class="nav-link px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors">Research</a>
+        <a href="#awards" data-i18n="navAwards" class="nav-link px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors">Awards</a>
+        <a href="#skills" data-i18n="navSkills" class="nav-link px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors">Skills</a>
+        <a href="#references" data-i18n="navReferences" class="nav-link px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors">References</a>
+      </nav>
+
+      <!-- Action Controls -->
+      <div class="flex items-center gap-1.5 sm:gap-2">
+        <!-- Language Toggle -->
+        <button id="lang-toggle" type="button" aria-label="Toggle Language" class="h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-navy dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors flex items-center gap-1">
+          <span id="lang-label">FA</span>
+        </button>
+
+        <!-- Theme Toggle -->
+        <button id="theme-toggle" type="button" aria-label="Toggle Dark Mode" class="w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors flex items-center justify-center">
+          <svg id="icon-moon" class="w-4 h-4 block dark:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path></svg>
+          <svg id="icon-sun" class="w-4 h-4 hidden dark:block" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path></svg>
+        </button>
+
+        <!-- PWA Deploy Kit Button -->
+        <button id="open-deploy-btn" type="button" class="hidden sm:inline-flex h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors items-center gap-1.5" title="Download PWA Deploy Kit">
+          <svg class="w-4 h-4 text-steel" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+          <span class="hidden md:inline" data-i18n="btnDeployKit">PWA Kit</span>
+        </button>
+
+        <!-- Share Button -->
+        <button id="open-share-btn" type="button" class="h-9 px-3 rounded-lg bg-navy hover:bg-navy-light dark:bg-steel dark:hover:bg-steel-light text-white text-xs font-semibold transition-colors flex items-center gap-1.5 shadow-sm">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line></svg>
+          <span data-i18n="btnShare">Share</span>
+        </button>
+
+        <!-- Mobile Menu Toggle -->
+        <button id="mobile-menu-btn" type="button" aria-label="Menu" class="lg:hidden w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6"></line><line x1="4" y1="12" x2="20" y2="12"></line><line x1="4" y1="18" x2="20" y2="18"></line></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Collapsible Mobile Drawer Menu -->
+    <div id="mobile-menu" class="hidden lg:hidden border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-4 py-3">
+      <div class="grid grid-cols-2 gap-2 text-xs font-medium mb-3">
+        <a href="#summary" data-i18n="navSummary" class="mobile-nav-item px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800">Summary</a>
+        <a href="#education" data-i18n="navEducation" class="mobile-nav-item px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800">Education</a>
+        <a href="#experience" data-i18n="navExperience" class="mobile-nav-item px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800">Experience</a>
+        <a href="#research" data-i18n="navResearch" class="mobile-nav-item px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800">Research</a>
+        <a href="#awards" data-i18n="navAwards" class="mobile-nav-item px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800">Awards</a>
+        <a href="#skills" data-i18n="navSkills" class="mobile-nav-item px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800">Skills</a>
+      </div>
+      <div class="flex flex-wrap gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+        <button id="mobile-install-btn" type="button" class="flex-1 h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium flex items-center justify-center gap-1.5">
+          <svg class="w-3.5 h-3.5 text-steel" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2" width="14" height="20" rx="2" ry="2"></rect><line x1="12" y1="18" x2="12.01" y2="18"></line></svg>
+          <span data-i18n="btnInstall">Install App (PWA)</span>
+        </button>
+        <button id="mobile-deploy-btn" type="button" class="flex-1 h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium flex items-center justify-center gap-1.5">
+          <svg class="w-3.5 h-3.5 text-steel" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+          <span data-i18n="btnDeployKit">PWA Kit</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Resume Content -->
+  <main id="top" class="max-w-5xl mx-auto px-4 sm:px-6 pt-6 sm:pt-10 space-y-8 sm:space-y-10">
+
+    <!-- HERO SECTION -->
+    <section id="hero-card" class="relative overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 shadow-sm">
+      <!-- Subtle Fluid-Dynamics Streamline SVG Motif -->
+      <svg class="streamline-bg pointer-events-none absolute -top-6 -end-6 w-80 h-64 text-steel/[0.06] dark:text-steel/[0.12]" viewBox="0 0 400 300" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <path d="M-20 80 C80 80, 120 20, 220 40 S340 120, 420 90" stroke="currentColor" stroke-width="2"></path>
+        <path d="M-20 110 C90 110, 130 50, 230 70 S345 145, 420 120" stroke="currentColor" stroke-width="2"></path>
+        <path d="M-20 140 C100 140, 140 85, 240 105 S350 175, 420 150" stroke="currentColor" stroke-width="1.8"></path>
+        <path d="M-20 170 C110 170, 150 125, 250 140 S355 205, 420 185" stroke="currentColor" stroke-width="1.5"></path>
+        <path d="M-20 200 C120 200, 160 165, 260 175 S360 235, 420 215" stroke="currentColor" stroke-width="1.2"></path>
+        <circle cx="195" cy="128" r="24" stroke="currentColor" stroke-width="1.5" stroke-dasharray="4 4"></circle>
+      </svg>
+
+      <div class="relative z-10 flex flex-col md:flex-row md:items-start justify-between gap-6">
+        <div class="flex flex-col sm:flex-row items-start gap-5">
+          <!-- Monogram Emblem -->
+          <div class="w-16 h-16 sm:w-20 sm:h-20 shrink-0 rounded-full bg-navy text-white flex items-center justify-center font-extrabold text-2xl sm:text-3xl tracking-tight border-4 border-slate-100 dark:border-slate-800 shadow-sm">
+            AJ
+          </div>
+          <div>
+            <div class="flex flex-wrap items-center gap-2 mb-1">
+              <h1 id="hero-name" class="text-2xl sm:text-3xl font-extrabold tracking-tight text-navy dark:text-white">Arash Jalilzade</h1>
+              <span class="no-print inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                <span id="hero-pwa-badge" data-i18n="pwaReadyBadge">PWA Ready</span>
+              </span>
+            </div>
+            <p id="hero-headline" class="text-sm sm:text-base font-medium text-steel dark:text-sky-400 mb-3">M.Sc. Student in Chemical Engineering (Process Design) | CFD &amp; Process Engineer</p>
+
+            <!-- Contact Info Chips with One-Click Copy -->
+            <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs sm:text-sm text-slate-600 dark:text-slate-300">
+              <span class="inline-flex items-center gap-1.5">
+                <svg class="w-4 h-4 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"></path><circle cx="12" cy="10" r="3"></circle></svg>
+                <span id="hero-location">Tehran, Iran</span>
+              </span>
+
+              <span class="inline-flex items-center gap-1.5" dir="ltr">
+                <svg class="w-4 h-4 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>
+                <a href="tel:+989359906248" id="hero-phone" class="hover:text-steel transition-colors" target="_blank" rel="noopener noreferrer">+98 (935) 990-6248</a>
+                <button type="button" class="copy-btn p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 hover:text-navy dark:hover:text-white transition-colors" data-copy="+98 (935) 990-6248" title="Copy phone">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+                </button>
+              </span>
+
+              <span class="inline-flex items-center gap-1.5" dir="ltr">
+                <svg class="w-4 h-4 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="20" height="16" x="2" y="4" rx="2"></rect><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"></path></svg>
+                <a href="mailto:arashjalilzade71@gmail.com" id="hero-email" class="hover:text-steel transition-colors" target="_blank" rel="noopener noreferrer">arashjalilzade71@gmail.com</a>
+                <button type="button" class="copy-btn p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 hover:text-navy dark:hover:text-white transition-colors" data-copy="arashjalilzade71@gmail.com" title="Copy email">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+                </button>
+              </span>
+
+              <!-- LinkedIn Placeholder / Configurable Link -->
+              <button type="button" id="linkedin-btn" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border border-dashed border-steel/50 text-steel dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 text-xs font-medium transition-colors">
+                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor"><path d="M19 3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14m-.5 15.5v-5.3a3.26 3.26 0 0 0-3.26-3.26c-.85 0-1.84.52-2.28 1.3v-1.11h-2.79v8.37h2.79v-4.93c0-.77.62-1.4 1.39-1.4a1.4 1.4 0 0 1 1.4 1.4v4.93h2.75M6.88 8.56a1.68 1.68 0 0 0 1.68-1.68c0-.93-.75-1.69-1.68-1.69a1.69 1.69 0 0 0-1.69 1.69c0 .93.76 1.68 1.69 1.68m1.39 9.94v-8.37H5.5v8.37h2.77z"></path></svg>
+                <span id="linkedin-label">LinkedIn (Add URL)</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Action Toolbar -->
+      <div class="no-print relative z-10 mt-6 pt-5 border-t border-slate-100 dark:border-slate-800 flex flex-wrap gap-2.5">
+        <button id="print-btn" type="button" class="h-9 px-3.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-100 text-xs font-semibold transition-colors inline-flex items-center gap-1.5">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"></polyline><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path><rect width="12" height="8" x="6" y="14"></rect></svg>
+          <span data-i18n="btnPrint">Print / PDF</span>
+        </button>
+
+        <button id="vcard-btn" type="button" class="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-semibold transition-colors inline-flex items-center gap-1.5">
+          <svg class="w-4 h-4 text-steel" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><line x1="19" y1="8" x2="19" y2="14"></line><line x1="22" y1="11" x2="16" y2="11"></line></svg>
+          <span data-i18n="btnVcard">Save Contact (.vcf)</span>
+        </button>
+
+        <button id="install-btn" type="button" class="h-9 px-3.5 rounded-lg border border-steel/40 bg-sky-50/70 dark:bg-sky-950/30 hover:bg-sky-100 dark:hover:bg-sky-900/40 text-steel dark:text-sky-300 text-xs font-semibold transition-colors inline-flex items-center gap-1.5">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2" width="14" height="20" rx="2" ry="2"></rect><line x1="12" y1="18" x2="12.01" y2="18"></line></svg>
+          <span data-i18n="btnInstall">Install App (PWA)</span>
+        </button>
+
+        <button id="hero-deploy-btn" type="button" class="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors inline-flex items-center gap-1.5">
+          <svg class="w-4 h-4 text-slate-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+          <span data-i18n="btnDeployKitFull">PWA Deploy Kit</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- COMPACT KPI STRIP -->
+    <section id="kpis" class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div class="print-kpi rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 p-4">
+          <div class="text-base sm:text-lg font-extrabold text-navy dark:text-white tracking-tight">1st Rank</div>
+          <div class="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400 mt-1 leading-snug">Chemical Eng. B.Sc., IUST (GPA 18.61/20 | 3.93/4.0)</div>
+        </div>
+      
+        <div class="print-kpi rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 p-4">
+          <div class="text-base sm:text-lg font-extrabold text-navy dark:text-white tracking-tight">7th &amp; 11th</div>
+          <div class="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400 mt-1 leading-snug">29th &amp; 30th National Chem. Eng. Olympiad</div>
+        </div>
+      
+        <div class="print-kpi rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 p-4">
+          <div class="text-base sm:text-lg font-extrabold text-navy dark:text-white tracking-tight">Direct Admission</div>
+          <div class="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400 mt-1 leading-snug">UT &amp; Sharif University M.Sc. (No Entrance Exam)</div>
+        </div>
+      
+        <div class="print-kpi rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 p-4">
+          <div class="text-base sm:text-lg font-extrabold text-navy dark:text-white tracking-tight">2022–Present</div>
+          <div class="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400 mt-1 leading-snug">CFD &amp; Chemical Engineering Consulting</div>
+        </div>
+      </section>
+
+    <!-- SUMMARY -->
+    <section id="summary" class="print-card">
+      <h2 class="print-border-b text-base sm:text-lg font-bold text-navy dark:text-white tracking-tight border-b border-slate-200 dark:border-slate-800 pb-2 mb-4 flex items-center gap-2">
+        <span class="w-2 h-2 rounded-full bg-steel"></span>
+        <span data-i18n="secSummary">Summary</span>
+      </h2>
+      <p id="summary-text" class="text-sm sm:text-[15px] leading-relaxed text-slate-700 dark:text-slate-300 text-justify">Chemical Engineering / Process Design Master's student at University of Tehran with a Bachelor's degree from Iran University of Science and Technology (IUST). Ranked 1st among chemical engineering students at IUST (GPA: 18.61/20 – 3.93/4.0), 7th and 11th in the 29th and 30th National Chemical Engineering Olympiads, and awarded direct admission to Master's programs at University of Tehran and Sharif University without entrance exam. Extensive experience in CFD simulations—particularly two-phase flow, heat transfer, and fluid-structure interactions—using ANSYS Fluent, COMSOL, and OpenFOAM, alongside serving as a Teaching Assistant for Fluid Mechanics and CFD courses. Passionate about machine learning and deep learning, aspiring to integrate AI into chemical process control systems and plant design.</p>
+    </section>
+
+    <!-- EDUCATION & RESEARCH INTERESTS -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-8">
+      <section id="education" class="lg:col-span-7 print-card">
+        <h2 class="print-border-b text-base sm:text-lg font-bold text-navy dark:text-white tracking-tight border-b border-slate-200 dark:border-slate-800 pb-2 mb-4 flex items-center gap-2">
+          <span class="w-2 h-2 rounded-full bg-steel"></span>
+          <span data-i18n="secEducation">Education</span>
+        </h2>
+        <div id="education-list" class="space-y-3.5">
+        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+          <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-1">
+            <div>
+              <h3 class="text-sm font-bold text-navy dark:text-white">M.Sc. in Chemical Engineering / Process Design</h3>
+              <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-0.5">University of Tehran</p>
+            </div>
+            <span class="print-badge inline-block self-start px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-300 shrink-0">2025 – Present</span>
+          </div>
+          
+        </div>
+      
+        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+          <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-1">
+            <div>
+              <h3 class="text-sm font-bold text-navy dark:text-white">B.Sc. in Chemical Engineering</h3>
+              <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-0.5">Iran University of Science and Technology (IUST)</p>
+            </div>
+            <span class="print-badge inline-block self-start px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-300 shrink-0">2021 – 2025</span>
+          </div>
+          <div class="mt-2 inline-block px-2.5 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/40 text-steel dark:text-sky-300 text-xs font-semibold">GPA: 18.61 / 20  |  3.93 / 4.0</div>
+        </div>
+      </div>
+      </section>
+
+      <section id="interests" class="lg:col-span-5 print-card">
+        <h2 class="print-border-b text-base sm:text-lg font-bold text-navy dark:text-white tracking-tight border-b border-slate-200 dark:border-slate-800 pb-2 mb-4 flex items-center gap-2">
+          <span class="w-2 h-2 rounded-full bg-steel"></span>
+          <span data-i18n="secInterests">Research Interests</span>
+        </h2>
+        <div id="interests-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2.5">
+        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900 px-3.5 py-2.5 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 flex items-center gap-2.5">
+          <span class="w-1.5 h-1.5 rounded-full bg-steel shrink-0"></span>
+          <span>CFD (Computational Fluid Dynamics)</span>
+        </div>
+      
+        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900 px-3.5 py-2.5 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 flex items-center gap-2.5">
+          <span class="w-1.5 h-1.5 rounded-full bg-steel shrink-0"></span>
+          <span>Multiphase Modeling</span>
+        </div>
+      
+        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900 px-3.5 py-2.5 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 flex items-center gap-2.5">
+          <span class="w-1.5 h-1.5 rounded-full bg-steel shrink-0"></span>
+          <span>Microfluidics and Microchannels</span>
+        </div>
+      
+        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900 px-3.5 py-2.5 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 flex items-center gap-2.5">
+          <span class="w-1.5 h-1.5 rounded-full bg-steel shrink-0"></span>
+          <span>Process Integration and Pinch Analysis</span>
+        </div>
+      
+        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900 px-3.5 py-2.5 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 flex items-center gap-2.5">
+          <span class="w-1.5 h-1.5 rounded-full bg-steel shrink-0"></span>
+          <span>Machine Learning and AI</span>
+        </div>
+      
+        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900 px-3.5 py-2.5 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 flex items-center gap-2.5">
+          <span class="w-1.5 h-1.5 rounded-full bg-steel shrink-0"></span>
+          <span>Green Energy and Environment</span>
+        </div>
+      </div>
+      </section>
+    </div>
+
+    <!-- WORK EXPERIENCE TIMELINE -->
+    <section id="experience" class="print-card">
+      <h2 class="print-border-b text-base sm:text-lg font-bold text-navy dark:text-white tracking-tight border-b border-slate-200 dark:border-slate-800 pb-2 mb-5 flex items-center gap-2">
+        <span class="w-2 h-2 rounded-full bg-steel"></span>
+        <span data-i18n="secExperience">Work Experience</span>
+      </h2>
+      <div id="experience-list" class="timeline-line relative border-s-2 border-slate-200 dark:border-slate-800 ps-6 space-y-6 ms-2">
+        <div class="relative">
+          <span class="timeline-dot absolute -start-[31px] top-1.5 w-3 h-3 rounded-full bg-steel border-2 border-white dark:border-slate-950"></span>
+          <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5">
+            <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-1 mb-2">
+              <div>
+                <h3 class="text-sm sm:text-base font-bold text-navy dark:text-white">CFD Expert</h3>
+                <p class="text-xs sm:text-sm text-steel dark:text-sky-400 font-medium">ArProDEC (Engineering Consulting Company, Tehran, Iran)</p>
+              </div>
+              <span class="print-badge inline-block self-start px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-300 shrink-0">2022 – 2025</span>
+            </div>
+            <ul class="list-disc ps-5 space-y-1 text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+              <li>Conducted advanced CFD simulations for fluid flow and heat transfer analysis.</li><li>Collaborated with cross-functional teams to optimize product designs.</li><li>Utilized ANSYS Fluent and OpenFOAM for complex modeling tasks.</li><li>Prepared technical reports and presented findings to clients and stakeholders.</li>
+            </ul>
+          </div>
+        </div>
+      
+        <div class="relative">
+          <span class="timeline-dot absolute -start-[31px] top-1.5 w-3 h-3 rounded-full bg-steel border-2 border-white dark:border-slate-950"></span>
+          <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5">
+            <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-1 mb-2">
+              <div>
+                <h3 class="text-sm sm:text-base font-bold text-navy dark:text-white">Freelance CFD and Chemical Engineering Consultant</h3>
+                <p class="text-xs sm:text-sm text-steel dark:text-sky-400 font-medium">Independent Consultant</p>
+              </div>
+              <span class="print-badge inline-block self-start px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-300 shrink-0">2023 – Present</span>
+            </div>
+            <ul class="list-disc ps-5 space-y-1 text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+              <li>Delivered high-quality CFD simulations and chemical process modeling for diverse client projects.</li><li>Designed and optimized chemical reactors, heat exchangers, and fluid systems using ANSYS Fluent and MATLAB.</li><li>Provided technical solutions for process optimization, fluid dynamics, and heat transfer challenges.</li>
+            </ul>
+          </div>
+        </div>
+      
+        <div class="relative">
+          <span class="timeline-dot absolute -start-[31px] top-1.5 w-3 h-3 rounded-full bg-steel border-2 border-white dark:border-slate-950"></span>
+          <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5">
+            <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-1 mb-2">
+              <div>
+                <h3 class="text-sm sm:text-base font-bold text-navy dark:text-white">Teaching Assistant in Fluid Mechanics</h3>
+                <p class="text-xs sm:text-sm text-steel dark:text-sky-400 font-medium">Iran University of Science and Technology (IUST), Tehran, Iran</p>
+              </div>
+              <span class="print-badge inline-block self-start px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-300 shrink-0">2024 – 2025</span>
+            </div>
+            <ul class="list-disc ps-5 space-y-1 text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+              <li>Assisted Professor Hashemabadi in delivering Fluid Mechanics courses to undergraduate students.</li><li>Graded assignments and exams, and provided constructive feedback to students.</li><li>Supported students in understanding complex concepts such as fluid dynamics, Bernoulli's equation, and turbulence modeling.</li>
+            </ul>
+          </div>
+        </div>
+      
+        <div class="relative">
+          <span class="timeline-dot absolute -start-[31px] top-1.5 w-3 h-3 rounded-full bg-steel border-2 border-white dark:border-slate-950"></span>
+          <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5">
+            <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-1 mb-2">
+              <div>
+                <h3 class="text-sm sm:text-base font-bold text-navy dark:text-white">Remote Tutor for Chemical Engineering Subjects</h3>
+                <p class="text-xs sm:text-sm text-steel dark:text-sky-400 font-medium">Online Education</p>
+              </div>
+              <span class="print-badge inline-block self-start px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-300 shrink-0">2024 – Present</span>
+            </div>
+            <ul class="list-disc ps-5 space-y-1 text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+              <li>Delivered online lectures and tutoring sessions in core chemical engineering subjects, including Thermodynamics, Mass Transfer, and Process Control.</li><li>Developed customized study materials and practice problems to enhance student understanding.</li><li>Provided one-on-one mentorship to students, helping them achieve academic success.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TECHNICAL & RESEARCH EXPERIENCE -->
+    <section id="research" class="print-card">
+      <h2 class="print-border-b text-base sm:text-lg font-bold text-navy dark:text-white tracking-tight border-b border-slate-200 dark:border-slate-800 pb-2 mb-4 flex items-center gap-2">
+        <span class="w-2 h-2 rounded-full bg-steel"></span>
+        <span data-i18n="secResearch">Technical &amp; Research Experience</span>
+      </h2>
+      <div id="research-grid" class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col justify-between gap-3">
+          <div>
+            <span class="print-badge inline-block px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-2">18th Congress of Chemical Engineering</span>
+            <h3 class="text-sm font-bold text-navy dark:text-white">CFD Simulation of a Gas Gravitometer</h3>
+            <p class="text-xs sm:text-sm text-slate-700 dark:text-slate-300 mt-1.5 leading-relaxed">Recognized as a Top Paper for Oral Presentation.</p>
+          </div>
+          <div class="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span class="text-slate-500 dark:text-slate-400"><strong class="text-slate-700 dark:text-slate-200">Supervisor:</strong> Dr. S.H. Hashemabadi</span>
+            <button type="button" class="rg-btn px-2 py-0.5 rounded border border-dashed border-steel/50 text-steel dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 font-medium text-[11px]">ResearchGate (Add URL)</button>
+          </div>
+        </div>
+      
+        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col justify-between gap-3">
+          <div>
+            <span class="print-badge inline-block px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-2">Iran University of Science and Technology</span>
+            <h3 class="text-sm font-bold text-navy dark:text-white">Research Assistant — Separation of Nanoplastics</h3>
+            <p class="text-xs sm:text-sm text-slate-700 dark:text-slate-300 mt-1.5 leading-relaxed">Developed and implemented a novel process for the separation of nanoplastics using magnetic-activated carbon for environmental remediation.</p>
+          </div>
+          <div class="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span class="text-slate-500 dark:text-slate-400"><strong class="text-slate-700 dark:text-slate-200">Supervisor:</strong> Dr. K. Dashtian</span>
+            
+          </div>
+        </div>
+      
+        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col justify-between gap-3">
+          <div>
+            <span class="print-badge inline-block px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-2">Undergraduate Instruction</span>
+            <h3 class="text-sm font-bold text-navy dark:text-white">Fluid Mechanics Course Teaching Assistant (TA)</h3>
+            <p class="text-xs sm:text-sm text-slate-700 dark:text-slate-300 mt-1.5 leading-relaxed">Assisted professor in delivering lectures and course materials for undergraduate Fluid Mechanics classes; conducted weekly tutorial sessions covering fluid statics, dynamics, Bernoulli's equation, and turbulence modeling.</p>
+          </div>
+          <div class="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span class="text-slate-500 dark:text-slate-400"><strong class="text-slate-700 dark:text-slate-200">Supervisor:</strong> Dr. S.H. Hashemabadi</span>
+            
+          </div>
+        </div>
+      
+        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col justify-between gap-3">
+          <div>
+            <span class="print-badge inline-block px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-2">Multiphase Flow &amp; CFD</span>
+            <h3 class="text-sm font-bold text-navy dark:text-white">B.Sc. Final Thesis</h3>
+            <p class="text-xs sm:text-sm text-slate-700 dark:text-slate-300 mt-1.5 leading-relaxed">Novel approach in measuring the density of gas, viscosity of liquid, and surface tension in multiphase flow along with CFD simulations.</p>
+          </div>
+          <div class="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span class="text-slate-500 dark:text-slate-400"><strong class="text-slate-700 dark:text-slate-200">Supervisor:</strong> Dr. S.H. Hashemabadi</span>
+            
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- AWARDS & HONORS -->
+    <section id="awards" class="print-card">
+      <h2 class="print-border-b text-base sm:text-lg font-bold text-navy dark:text-white tracking-tight border-b border-slate-200 dark:border-slate-800 pb-2 mb-4 flex items-center gap-2">
+        <span class="w-2 h-2 rounded-full bg-steel"></span>
+        <span data-i18n="secAwards">Awards &amp; Honors</span>
+      </h2>
+      <ul id="awards-list" class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <li class="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900 p-3.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300 flex items-start gap-3">
+          <span class="w-6 h-6 rounded-lg bg-navy/10 dark:bg-steel/20 text-navy dark:text-sky-300 text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">1</span>
+          <span class="leading-relaxed">Ranked 1st among Chemical Engineering B.Sc. students at IUST (GPA: 18.61/20 – 3.93/4.0).</span>
+        </li>
+      
+        <li class="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900 p-3.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300 flex items-start gap-3">
+          <span class="w-6 h-6 rounded-lg bg-navy/10 dark:bg-steel/20 text-navy dark:text-sky-300 text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">2</span>
+          <span class="leading-relaxed">Ranked 7th in the 29th National Chemical Engineering Olympiad.</span>
+        </li>
+      
+        <li class="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900 p-3.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300 flex items-start gap-3">
+          <span class="w-6 h-6 rounded-lg bg-navy/10 dark:bg-steel/20 text-navy dark:text-sky-300 text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">3</span>
+          <span class="leading-relaxed">Ranked 11th in the 30th National Chemical Engineering Olympiad.</span>
+        </li>
+      
+        <li class="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900 p-3.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300 flex items-start gap-3">
+          <span class="w-6 h-6 rounded-lg bg-navy/10 dark:bg-steel/20 text-navy dark:text-sky-300 text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">4</span>
+          <span class="leading-relaxed">Ranked 4th in the 3MT Competition (Presenting thesis in 3 minutes).</span>
+        </li>
+      
+        <li class="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900 p-3.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300 flex items-start gap-3">
+          <span class="w-6 h-6 rounded-lg bg-navy/10 dark:bg-steel/20 text-navy dark:text-sky-300 text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">5</span>
+          <span class="leading-relaxed">Ranked 2nd in the 6th Internship Poster Competition at IUST.</span>
+        </li>
+      
+        <li class="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900 p-3.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300 flex items-start gap-3">
+          <span class="w-6 h-6 rounded-lg bg-navy/10 dark:bg-steel/20 text-navy dark:text-sky-300 text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">6</span>
+          <span class="leading-relaxed">Recognized as the Top student working in industry with a published paper during B.Sc.</span>
+        </li>
+      
+        <li class="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900 p-3.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300 flex items-start gap-3">
+          <span class="w-6 h-6 rounded-lg bg-navy/10 dark:bg-steel/20 text-navy dark:text-sky-300 text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">7</span>
+          <span class="leading-relaxed">Direct admission to Master's programs at University of Tehran (Process Design) and Sharif University (Biotechnology) without entrance exam.</span>
+        </li>
+      </ul>
+    </section>
+
+    <!-- SKILLS -->
+    <section id="skills" class="print-card">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-2 mb-4 print-border-b">
+        <h2 class="text-base sm:text-lg font-bold text-navy dark:text-white tracking-tight flex items-center gap-2">
+          <span class="w-2 h-2 rounded-full bg-steel"></span>
+          <span data-i18n="secSkills">Technical Skills</span>
+        </h2>
+        <div id="skill-filters" class="no-print flex flex-wrap gap-1.5 text-xs"><button type="button" data-filter="all" class="px-2.5 py-1 rounded-full font-medium transition-colors bg-navy text-white dark:bg-steel">All</button><button type="button" data-filter="cfd" class="px-2.5 py-1 rounded-full font-medium transition-colors bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300">CFD &amp; CAD</button><button type="button" data-filter="process" class="px-2.5 py-1 rounded-full font-medium transition-colors bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300">Process &amp; Design</button><button type="button" data-filter="prog" class="px-2.5 py-1 rounded-full font-medium transition-colors bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300">Programming &amp; AI</button><button type="button" data-filter="data" class="px-2.5 py-1 rounded-full font-medium transition-colors bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300">Data &amp; Analysis</button></div>
+      </div>
+      <div id="skills-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+          <h3 class="text-xs font-bold uppercase tracking-wider text-steel dark:text-sky-400 mb-3">CFD &amp; CAD</h3>
+          <div class="flex flex-wrap gap-2">
+            <span class="print-badge px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200">Fundamentals of CFD Simulations</span><span class="print-badge px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200">ANSYS Fluent</span><span class="print-badge px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200">COMSOL</span><span class="print-badge px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200">OpenFOAM</span><span class="print-badge px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200">DesignModeler</span><span class="print-badge px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200">SpaceClaim</span><span class="print-badge px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200">SolidWorks</span>
+          </div>
+        </div>
+      
+        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+          <h3 class="text-xs font-bold uppercase tracking-wider text-steel dark:text-sky-400 mb-3">Process &amp; Design</h3>
+          <div class="flex flex-wrap gap-2">
+            <span class="print-badge px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200">Aspen HYSYS</span><span class="print-badge px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200">Aspen Adsorption</span><span class="print-badge px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200">PFD &amp; P&amp;ID</span><span class="print-badge px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200">Process Control</span>
+          </div>
+        </div>
+      
+        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+          <h3 class="text-xs font-bold uppercase tracking-wider text-steel dark:text-sky-400 mb-3">Programming &amp; AI</h3>
+          <div class="flex flex-wrap gap-2">
+            <span class="print-badge px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200">MATLAB</span><span class="print-badge px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200">Python Programming</span><span class="print-badge px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200">UDF Writing</span><span class="print-badge px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200">MLP</span>
+          </div>
+        </div>
+      
+        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+          <h3 class="text-xs font-bold uppercase tracking-wider text-steel dark:text-sky-400 mb-3">Data &amp; Analysis</h3>
+          <div class="flex flex-wrap gap-2">
+            <span class="print-badge px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200">OriginPro</span><span class="print-badge px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200">Image Processing</span><span class="print-badge px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200">Data Analysis</span><span class="print-badge px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200">Data / Excel Sheets</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- REFERENCES -->
+    <section id="references" class="print-card">
+      <h2 class="print-border-b text-base sm:text-lg font-bold text-navy dark:text-white tracking-tight border-b border-slate-200 dark:border-slate-800 pb-2 mb-4 flex items-center gap-2">
+        <span class="w-2 h-2 rounded-full bg-steel"></span>
+        <span data-i18n="secReferences">References</span>
+      </h2>
+      <div id="references-list">
+        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 class="text-sm sm:text-base font-bold text-navy dark:text-white">Dr. Seyed Hassan Hashemabadi</h3>
+            <p class="text-xs sm:text-sm text-slate-700 dark:text-slate-300 mt-0.5">Full Professor, Department of Chemical, Petroleum and Gas Engineering</p>
+            <p class="text-xs text-slate-500 dark:text-slate-400">Iran University of Science and Technology, Tehran, Iran</p>
+          </div>
+          <div class="flex items-center gap-1.5 text-xs sm:text-sm" dir="ltr">
+            <a href="mailto:hashemabadi@iust.ac.ir" class="text-steel dark:text-sky-400 font-medium hover:underline">hashemabadi@iust.ac.ir</a>
+            <button type="button" class="copy-btn p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 hover:text-navy dark:hover:text-white" data-copy="hashemabadi@iust.ac.ir" title="Copy email">
+              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Footer -->
+    <footer class="no-print pt-6 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
+      <div id="footer-copy">© 2026 Arash Jalilzade — Digital Academic Portfolio (PWA)</div>
+      <div class="flex items-center gap-3">
+        <button type="button" id="footer-deploy-link" class="hover:text-steel underline underline-offset-2" data-i18n="btnDeployKitFull">PWA Deploy Kit</button>
+        <span>•</span>
+        <button type="button" id="footer-share-link" class="hover:text-steel underline underline-offset-2" data-i18n="btnShare">Share</button>
+      </div>
+    </footer>
+  </main>
+
+  <!-- Mobile Bottom Tab Bar (Native PWA Feel < 768px) -->
+  <nav id="mobile-bottom-nav" class="no-print md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 px-2 pb-[env(safe-area-inset-bottom)]">
+    <div class="grid grid-cols-5 h-14 text-[10px] font-medium text-slate-600 dark:text-slate-400">
+      <a href="#top" class="flex flex-col items-center justify-center gap-0.5 hover:text-navy dark:hover:text-white">
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
+        <span data-i18n="tabProfile">Profile</span>
+      </a>
+      <a href="#experience" class="flex flex-col items-center justify-center gap-0.5 hover:text-navy dark:hover:text-white">
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="20" height="14" x="2" y="7" rx="2"></rect><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"></path></svg>
+        <span data-i18n="tabExp">Exp</span>
+      </a>
+      <a href="#research" class="flex flex-col items-center justify-center gap-0.5 hover:text-navy dark:hover:text-white">
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 2v7.31"></path><path d="M14 9.3V1.99"></path><path d="M8.5 2h7"></path><path d="M14 9.3a6.5 6.5 0 1 1-4 0"></path></svg>
+        <span data-i18n="tabResearch">Research</span>
+      </a>
+      <a href="#skills" class="flex flex-col items-center justify-center gap-0.5 hover:text-navy dark:hover:text-white">
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>
+        <span data-i18n="tabSkills">Skills</span>
+      </a>
+      <button type="button" id="tab-share-btn" class="flex flex-col items-center justify-center gap-0.5 text-steel dark:text-sky-400">
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line></svg>
+        <span data-i18n="btnShare">Share</span>
+      </button>
+    </div>
+  </nav>
+
+  <!-- SHARE MODAL -->
+  <div id="share-modal" class="modal-backdrop no-print fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="modal-panel w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+        <h3 class="text-sm font-bold text-navy dark:text-white" data-i18n="shareModalTitle">Share Resume &amp; QR Code</h3>
+        <button type="button" class="close-modal p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="p-5 space-y-4">
+        <!-- Custom URL input for QR generation -->
+        <div>
+          <label for="qr-url-input" class="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1" data-i18n="shareUrlLabel">Portfolio Link (editable for your future domain)</label>
+          <div class="flex gap-2">
+            <input id="qr-url-input" type="url" dir="ltr" class="flex-1 h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-steel" placeholder="https://arashjalilzade.github.io">
+            <button id="copy-share-url" type="button" class="h-9 px-3 rounded-lg bg-navy hover:bg-navy-light text-white text-xs font-semibold shrink-0" data-i18n="btnCopy">Copy</button>
+          </div>
+        </div>
+
+        <!-- QR Code Container -->
+        <div class="flex flex-col items-center justify-center p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white">
+          <div id="qr-code-box" class="w-40 h-40 flex items-center justify-center"><img alt="QR Code" class="w-36 h-36 rounded-lg" src="https://api.qrserver.com/v1/create-qr-code/?size=180x180&amp;color=0F2942&amp;bgcolor=FFFFFF&amp;data=blob%3Ahttps%3A%2F%2F683t84jk40gpgkt7tkclo2355zqjfjtegxta944atyo0886008-h1045175073.scf.usercontent.goog%2Fed9dae80-4fe0-43a7-a241-dae2092d8201"></div>
+          <p class="text-[11px] text-slate-500 mt-2 text-center" data-i18n="qrHint">Scan to open this resume on mobile</p>
+        </div>
+
+        <!-- Direct Social Share Links -->
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-medium">
+          <a id="share-whatsapp" target="_blank" rel="noopener" class="h-9 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 hover:text-emerald-700 flex items-center justify-center gap-1.5" href="https://wa.me/?text=Arash%20Jalilzade%20%E2%80%94%20Chemical%20Engineer%20%26%20CFD%20Portfolio%0Ablob%3Ahttps%3A%2F%2F683t84jk40gpgkt7tkclo2355zqjfjtegxta944atyo0886008-h1045175073.scf.usercontent.goog%2Fed9dae80-4fe0-43a7-a241-dae2092d8201">WhatsApp</a>
+          <a id="share-telegram" target="_blank" rel="noopener" class="h-9 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-sky-50 dark:hover:bg-sky-950/30 hover:text-sky-700 flex items-center justify-center gap-1.5" href="https://t.me/share/url?url=blob%3Ahttps%3A%2F%2F683t84jk40gpgkt7tkclo2355zqjfjtegxta944atyo0886008-h1045175073.scf.usercontent.goog%2Fed9dae80-4fe0-43a7-a241-dae2092d8201&amp;text=Arash%20Jalilzade%20%E2%80%94%20Digital%20Resume">Telegram</a>
+          <a id="share-linkedin" target="_blank" rel="noopener" class="h-9 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-blue-50 dark:hover:bg-blue-950/30 hover:text-blue-700 flex items-center justify-center gap-1.5" href="https://www.linkedin.com/sharing/share-offsite/?url=blob%3Ahttps%3A%2F%2F683t84jk40gpgkt7tkclo2355zqjfjtegxta944atyo0886008-h1045175073.scf.usercontent.goog%2Fed9dae80-4fe0-43a7-a241-dae2092d8201">LinkedIn</a>
+          <a id="share-email" class="h-9 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center gap-1.5" href="mailto:?subject=Arash%20Jalilzade%20%E2%80%94%20CV&amp;body=Arash%20Jalilzade%20%E2%80%94%20Chemical%20Engineer%20%26%20CFD%20Portfolio%0Ablob%3Ahttps%3A%2F%2F683t84jk40gpgkt7tkclo2355zqjfjtegxta944atyo0886008-h1045175073.scf.usercontent.goog%2Fed9dae80-4fe0-43a7-a241-dae2092d8201">Email</a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- INSTALL PWA MODAL -->
+  <div id="install-modal" class="modal-backdrop no-print fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="modal-panel w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+        <h3 class="text-sm font-bold text-navy dark:text-white" data-i18n="installModalTitle">Install as Mobile/Desktop App (PWA)</h3>
+        <button type="button" class="close-modal p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="p-5 space-y-3 text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+        <p data-i18n="installIntro">To install Arash Jalilzade's resume on your device home screen for instant offline access:</p>
+        <ul class="space-y-2 list-disc ps-5">
+          <li data-i18n="installChrome">Android / Chrome / Edge: Tap the browser menu (⋮) and select "Install App" or "Add to Home Screen".</li>
+          <li data-i18n="installIOS">iPhone / iPad (Safari): Tap the Share icon at the bottom, then select "Add to Home Screen".</li>
+          <li data-i18n="installNote">Note: Direct one-click installation requires hosting on HTTPS (use the PWA Deploy Kit to upload free to GitHub Pages, Netlify, or Vercel).</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- PWA DEPLOY KIT MODAL -->
+  <div id="deploy-modal" class="modal-backdrop no-print fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 open">
+    <div class="modal-panel w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+        <h3 class="text-sm font-bold text-navy dark:text-white" data-i18n="deployModalTitle">PWA Deploy Kit (4 Production Files)</h3>
+        <button type="button" class="close-modal p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="p-5 space-y-4">
+        <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed" data-i18n="deployDesc">Download these 4 standalone files and upload them to the root folder of GitHub Pages, Netlify, or Vercel to get a permanent, custom-URL, fully offline-installable PWA.</p>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <button type="button" id="dl-manifest" class="p-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-steel hover:bg-sky-50/50 dark:hover:bg-sky-950/20 text-start transition-colors">
+            <div class="text-xs font-bold text-navy dark:text-white">manifest.json</div>
+            <div class="text-[11px] text-slate-500 mt-0.5">Web App Manifest</div>
+          </button>
+          <button type="button" id="dl-sw" class="p-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-steel hover:bg-sky-50/50 dark:hover:bg-sky-950/20 text-start transition-colors">
+            <div class="text-xs font-bold text-navy dark:text-white">sw.js</div>
+            <div class="text-[11px] text-slate-500 mt-0.5">Cache-first Service Worker</div>
+          </button>
+          <button type="button" id="dl-icon" class="p-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-steel hover:bg-sky-50/50 dark:hover:bg-sky-950/20 text-start transition-colors">
+            <div class="text-xs font-bold text-navy dark:text-white">icon.svg</div>
+            <div class="text-[11px] text-slate-500 mt-0.5">AJ Geometric App Icon</div>
+          </button>
+          <button type="button" id="dl-index" class="p-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-steel hover:bg-sky-50/50 dark:hover:bg-sky-950/20 text-start transition-colors">
+            <div class="text-xs font-bold text-navy dark:text-white">index.html</div>
+            <div class="text-[11px] text-slate-500 mt-0.5">Standalone Web App</div>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- INLINE LINK CONFIG TIP MODAL (for LinkedIn / ResearchGate placeholders) -->
+  <div id="link-tip-modal" class="modal-backdrop no-print fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="modal-panel w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+        <h3 id="link-tip-title" class="text-sm font-bold text-navy dark:text-white">Add Profile URL</h3>
+        <button type="button" class="close-modal p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="p-5 space-y-3 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+        <p id="link-tip-body">No URL was found in the source PDF. You can paste your real link directly into the <code>RESUME_DATA.links</code> object in the HTML script, or test it right now below:</p>
+        <input id="link-tip-input" type="url" dir="ltr" placeholder="https://..." class="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-steel">
+        <button id="link-tip-save" type="button" class="w-full h-9 rounded-lg bg-navy hover:bg-navy-light text-white font-semibold text-xs">Save Link for Session</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="no-print fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-[60] pointer-events-none flex flex-col gap-2 items-center"></div>
+
+  <!-- Application Data & Logic -->
+  <script>
+    /* =========================================================================
+       1. CENTRALIZED RESUME CONFIGURATION (Edit your links or info right here)
+       ========================================================================= */
+    const RESUME_DATA = {
+      links: {
+        linkedin: "",       // Paste your real LinkedIn URL here (e.g. "https://linkedin.com/in/your-id")
+        researchgate: ""    // Paste your real ResearchGate URL here
+      },
+      contact: {
+        phone: "+98 (935) 990-6248",
+        phoneRaw: "+989359906248",
+        email: "arashjalilzade71@gmail.com",
+        refEmail: "hashemabadi@iust.ac.ir"
+      },
+      en: {
+        name: "Arash Jalilzade",
+        headline: "M.Sc. Student in Chemical Engineering (Process Design) | CFD & Process Engineer",
+        location: "Tehran, Iran",
+        ui: {
+          navSummary: "Summary",
+          navEducation: "Education",
+          navExperience: "Experience",
+          navResearch: "Research",
+          navAwards: "Awards",
+          navSkills: "Skills",
+          navReferences: "References",
+          tabProfile: "Profile",
+          tabExp: "Exp",
+          tabResearch: "Research",
+          tabSkills: "Skills",
+          btnShare: "Share",
+          btnPrint: "Print / PDF",
+          btnVcard: "Save Contact (.vcf)",
+          btnInstall: "Install App (PWA)",
+          btnDeployKit: "PWA Kit",
+          btnDeployKitFull: "PWA Deploy Kit",
+          btnCopy: "Copy",
+          pwaReadyBadge: "PWA Ready",
+          secSummary: "Summary",
+          secEducation: "Education",
+          secInterests: "Research Interests",
+          secExperience: "Work Experience",
+          secResearch: "Technical & Research Experience",
+          secAwards: "Awards & Honors",
+          secSkills: "Technical Skills",
+          secReferences: "References",
+          shareModalTitle: "Share Resume & QR Code",
+          shareUrlLabel: "Portfolio Link (editable for your future domain)",
+          qrHint: "Scan to open this resume on mobile",
+          installModalTitle: "Install as Mobile/Desktop App (PWA)",
+          installIntro: "To install Arash Jalilzade's resume on your device home screen for instant offline access:",
+          installChrome: "Android / Chrome / Edge: Tap the browser menu (⋮) and select \"Install App\" or \"Add to Home Screen\".",
+          installIOS: "iPhone / iPad (Safari): Tap the Share icon at the bottom, then select \"Add to Home Screen\".",
+          installNote: "Note: Direct one-click installation requires hosting on HTTPS (use the PWA Deploy Kit to upload free to GitHub Pages, Netlify, or Vercel).",
+          deployModalTitle: "PWA Deploy Kit (4 Production Files)",
+          deployDesc: "Download these 4 standalone files and upload them to the root folder of GitHub Pages, Netlify, or Vercel to get a permanent, custom-URL, fully offline-installable PWA.",
+          online: "Online",
+          offline: "Offline Mode",
+          allSkills: "All",
+          addUrlSuffix: "(Add URL)",
+          supervisorLabel: "Supervisor"
+        },
+        kpis: [
+          { value: "1st Rank", label: "Chemical Eng. B.Sc., IUST (GPA 18.61/20 | 3.93/4.0)" },
+          { value: "7th & 11th", label: "29th & 30th National Chem. Eng. Olympiad" },
+          { value: "Direct Admission", label: "UT & Sharif University M.Sc. (No Entrance Exam)" },
+          { value: "2022–Present", label: "CFD & Chemical Engineering Consulting" }
+        ],
+        summary: "Chemical Engineering / Process Design Master's student at University of Tehran with a Bachelor's degree from Iran University of Science and Technology (IUST). Ranked 1st among chemical engineering students at IUST (GPA: 18.61/20 – 3.93/4.0), 7th and 11th in the 29th and 30th National Chemical Engineering Olympiads, and awarded direct admission to Master's programs at University of Tehran and Sharif University without entrance exam. Extensive experience in CFD simulations—particularly two-phase flow, heat transfer, and fluid-structure interactions—using ANSYS Fluent, COMSOL, and OpenFOAM, alongside serving as a Teaching Assistant for Fluid Mechanics and CFD courses. Passionate about machine learning and deep learning, aspiring to integrate AI into chemical process control systems and plant design.",
+        education: [
+          {
+            degree: "M.Sc. in Chemical Engineering / Process Design",
+            school: "University of Tehran",
+            period: "2025 – Present",
+            meta: ""
+          },
+          {
+            degree: "B.Sc. in Chemical Engineering",
+            school: "Iran University of Science and Technology (IUST)",
+            period: "2021 – 2025",
+            meta: "GPA: 18.61 / 20  |  3.93 / 4.0"
+          }
+        ],
+        interests: [
+          "CFD (Computational Fluid Dynamics)",
+          "Multiphase Modeling",
+          "Microfluidics and Microchannels",
+          "Process Integration and Pinch Analysis",
+          "Machine Learning and AI",
+          "Green Energy and Environment"
+        ],
+        experience: [
+          {
+            role: "CFD Expert",
+            org: "ArProDEC (Engineering Consulting Company, Tehran, Iran)",
+            period: "2022 – 2025",
+            bullets: [
+              "Conducted advanced CFD simulations for fluid flow and heat transfer analysis.",
+              "Collaborated with cross-functional teams to optimize product designs.",
+              "Utilized ANSYS Fluent and OpenFOAM for complex modeling tasks.",
+              "Prepared technical reports and presented findings to clients and stakeholders."
+            ]
+          },
+          {
+            role: "Freelance CFD and Chemical Engineering Consultant",
+            org: "Independent Consultant",
+            period: "2023 – Present",
+            bullets: [
+              "Delivered high-quality CFD simulations and chemical process modeling for diverse client projects.",
+              "Designed and optimized chemical reactors, heat exchangers, and fluid systems using ANSYS Fluent and MATLAB.",
+              "Provided technical solutions for process optimization, fluid dynamics, and heat transfer challenges."
+            ]
+          },
+          {
+            role: "Teaching Assistant in Fluid Mechanics",
+            org: "Iran University of Science and Technology (IUST), Tehran, Iran",
+            period: "2024 – 2025",
+            bullets: [
+              "Assisted Professor Hashemabadi in delivering Fluid Mechanics courses to undergraduate students.",
+              "Graded assignments and exams, and provided constructive feedback to students.",
+              "Supported students in understanding complex concepts such as fluid dynamics, Bernoulli's equation, and turbulence modeling."
+            ]
+          },
+          {
+            role: "Remote Tutor for Chemical Engineering Subjects",
+            org: "Online Education",
+            period: "2024 – Present",
+            bullets: [
+              "Delivered online lectures and tutoring sessions in core chemical engineering subjects, including Thermodynamics, Mass Transfer, and Process Control.",
+              "Developed customized study materials and practice problems to enhance student understanding.",
+              "Provided one-on-one mentorship to students, helping them achieve academic success."
+            ]
+          }
+        ],
+        research: [
+          {
+            title: "CFD Simulation of a Gas Gravitometer",
+            tag: "18th Congress of Chemical Engineering",
+            desc: "Recognized as a Top Paper for Oral Presentation.",
+            supervisor: "Dr. S.H. Hashemabadi",
+            hasRG: true
+          },
+          {
+            title: "Research Assistant — Separation of Nanoplastics",
+            tag: "Iran University of Science and Technology",
+            desc: "Developed and implemented a novel process for the separation of nanoplastics using magnetic-activated carbon for environmental remediation.",
+            supervisor: "Dr. K. Dashtian",
+            hasRG: false
+          },
+          {
+            title: "Fluid Mechanics Course Teaching Assistant (TA)",
+            tag: "Undergraduate Instruction",
+            desc: "Assisted professor in delivering lectures and course materials for undergraduate Fluid Mechanics classes; conducted weekly tutorial sessions covering fluid statics, dynamics, Bernoulli's equation, and turbulence modeling.",
+            supervisor: "Dr. S.H. Hashemabadi",
+            hasRG: false
+          },
+          {
+            title: "B.Sc. Final Thesis",
+            tag: "Multiphase Flow & CFD",
+            desc: "Novel approach in measuring the density of gas, viscosity of liquid, and surface tension in multiphase flow along with CFD simulations.",
+            supervisor: "Dr. S.H. Hashemabadi",
+            hasRG: false
+          }
+        ],
+        awards: [
+          "Ranked 1st among Chemical Engineering B.Sc. students at IUST (GPA: 18.61/20 – 3.93/4.0).",
+          "Ranked 7th in the 29th National Chemical Engineering Olympiad.",
+          "Ranked 11th in the 30th National Chemical Engineering Olympiad.",
+          "Ranked 4th in the 3MT Competition (Presenting thesis in 3 minutes).",
+          "Ranked 2nd in the 6th Internship Poster Competition at IUST.",
+          "Recognized as the Top student working in industry with a published paper during B.Sc.",
+          "Direct admission to Master's programs at University of Tehran (Process Design) and Sharif University (Biotechnology) without entrance exam."
+        ],
+        skills: [
+          {
+            id: "cfd",
+            label: "CFD & CAD",
+            items: ["Fundamentals of CFD Simulations", "ANSYS Fluent", "COMSOL", "OpenFOAM", "DesignModeler", "SpaceClaim", "SolidWorks"]
+          },
+          {
+            id: "process",
+            label: "Process & Design",
+            items: ["Aspen HYSYS", "Aspen Adsorption", "PFD & P&ID", "Process Control"]
+          },
+          {
+            id: "prog",
+            label: "Programming & AI",
+            items: ["MATLAB", "Python Programming", "UDF Writing", "MLP"]
+          },
+          {
+            id: "data",
+            label: "Data & Analysis",
+            items: ["OriginPro", "Image Processing", "Data Analysis", "Data / Excel Sheets"]
+          }
+        ],
+        references: [
+          {
+            name: "Dr. Seyed Hassan Hashemabadi",
+            title: "Full Professor, Department of Chemical, Petroleum and Gas Engineering",
+            institution: "Iran University of Science and Technology, Tehran, Iran",
+            email: "hashemabadi@iust.ac.ir"
+          }
+        ]
+      },
+      fa: {
+        name: "آرش جلیل‌زاده",
+        headline: "دانشجوی کارشناسی ارشد مهندسی شیمی (طراحی فرآیند) | متخصص شبیه‌سازی CFD و فرآیند",
+        location: "تهران، ایران",
+        ui: {
+          navSummary: "خلاصه",
+          navEducation: "تحصیلات",
+          navExperience: "سوابق کاری",
+          navResearch: "پژوهش‌ها",
+          navAwards: "افتخارات",
+          navSkills: "مهارت‌ها",
+          navReferences: "معرف‌ها",
+          tabProfile: "پروفایل",
+          tabExp: "سوابق",
+          tabResearch: "پژوهش",
+          tabSkills: "مهارت",
+          btnShare: "اشتراک",
+          btnPrint: "چاپ / PDF",
+          btnVcard: "ذخیره مخاطب (.vcf)",
+          btnInstall: "نصب اپلیکیشن (PWA)",
+          btnDeployKit: "کیت PWA",
+          btnDeployKitFull: "دانلود کیت استقرار PWA",
+          btnCopy: "کپی",
+          pwaReadyBadge: "آماده نصب PWA",
+          secSummary: "خلاصه سوابق",
+          secEducation: "سوابق تحصیلی",
+          secInterests: "علایق پژوهشی",
+          secExperience: "سوابق کاری",
+          secResearch: "تجربیات فنی و پژوهشی",
+          secAwards: "جوایز و افتخارات",
+          secSkills: "مهارت‌های فنی",
+          secReferences: "معرف‌های علمی",
+          shareModalTitle: "اشتراک‌گذاری رزومه و کد QR",
+          shareUrlLabel: "لینک رزومه (قابل ویرایش برای دامنه اختصاصی شما)",
+          qrHint: "برای باز کردن رزومه در موبایل اسکن کنید",
+          installModalTitle: "نصب به عنوان اپلیکیشن (PWA)",
+          installIntro: "برای نصب رزومه آرش جلیل‌زاده روی صفحه اصلی موبایل یا دسکتاپ جهت دسترسی آفلاین:",
+          installChrome: "اندروید / کروم / اج: روی منوی مرورگر (⋮) بزنید و گزینه «نصب برنامه» یا «Add to Home Screen» را انتخاب کنید.",
+          installIOS: "آیفون / آیپد (Safari): آیکون Share در پایین صفحه را لمس کرده و گزینه «Add to Home Screen» را بزنید.",
+          installNote: "نکته: نصب مستقیم نیازمند میزبانی روی HTTPS است (از «کیت استقرار PWA» برای آپلود رایگان در GitHub Pages، Netlify یا Vercel استفاده کنید).",
+          deployModalTitle: "کیت استقرار PWA (۴ فایل آماده انتشار)",
+          deployDesc: "این ۴ فایل مستقل را دانلود کرده و در پوشه اصلی هاست‌های رایگان GitHub Pages، Netlify یا Vercel آپلود کنید تا یک اپلیکیشن وب پیشرونده (PWA) با لینک اختصاصی و قابلیت آفلاین داشته باشید.",
+          online: "آنلاین",
+          offline: "حالت آفلاین",
+          allSkills: "همه",
+          addUrlSuffix: "(افزودن لینک)",
+          supervisorLabel: "استاد راهنما"
+        },
+        kpis: [
+          { value: "رتبه اول", label: "کارشناسی مهندسی شیمی علم و صنعت (معدل ۱۸.۶۱ از ۲۰ | ۳.۹۳ از ۴)" },
+          { value: "رتبه ۷ و ۱۱", label: "بیست و نهمین و سی‌امین المپیاد ملی مهندسی شیمی" },
+          { value: "پذیرش مستقیم", label: "کارشناسی ارشد دانشگاه تهران و شریف (بدون کنکور)" },
+          { value: "۱۴۰۱ تاکنون", label: "مشاوره تخصصی CFD و مهندسی شیمی" }
+        ],
+        summary: "دانشجوی کارشناسی ارشد مهندسی شیمی گرایش طراحی فرآیند در دانشگاه تهران و فارغ‌التحصیل مقطع کارشناسی از دانشگاه علم و صنعت ایران (IUST). دارنده رتبه اول در میان دانشجویان مهندسی شیمی دانشگاه علم و صنعت (معدل ۱۸.۶۱ از ۲۰ معادل ۳.۹۳ از ۴)، رتبه‌های ۷ و ۱۱ در بیست و نهمین و سی‌امین المپیاد ملی دانشجویی مهندسی شیمی، و پذیرش مستقیم بدون کنکور در مقطع کارشناسی ارشد دانشگاه‌های تهران و شریف. دارای تجربه گسترده در شبیه‌سازی‌های دینامیک سیالات محاسباتی (CFD) — به‌ویژه جریان دوفازی، انتقال حرارت و برهم‌کنش سیال و سازه — با نرم‌افزارهای ANSYS Fluent، COMSOL و OpenFOAM در کنار سابقه دستیاری آموزشی در دروس مکانیک سیالات و CFD. علاقه‌مند به یادگیری ماشین و یادگیری عمیق با هدف بهره‌گیری از هوش مصنوعی در سیستم‌های کنترل فرآیند و طراحی واحدهای شیمیایی.",
+        education: [
+          {
+            degree: "کارشناسی ارشد مهندسی شیمی / طراحی فرآیند",
+            school: "دانشگاه تهران",
+            period: "۱۴۰۴ – اکنون (2025 – Present)",
+            meta: ""
+          },
+          {
+            degree: "کارشناسی مهندسی شیمی",
+            school: "دانشگاه علم و صنعت ایران (IUST)",
+            period: "۱۴۰۰ – ۱۴۰۴ (2021 – 2025)",
+            meta: "معدل: ۱۸.۶۱ از ۲۰  |  ۳.۹۳ از ۴.۰"
+          }
+        ],
+        interests: [
+          "دینامیک سیالات محاسباتی (CFD)",
+          "مدل‌سازی چندفازی",
+          "میکروفلوئیدیک و میکروکانال‌ها",
+          "یکپارچه‌سازی فرآیند و تحلیل پینچ",
+          "یادگیری ماشین و هوش مصنوعی",
+          "انرژی‌های سبز و محیط زیست"
+        ],
+        experience: [
+          {
+            role: "متخصص CFD",
+            org: "شرکت مهندسی مشاور ArProDEC، تهران، ایران",
+            period: "۱۴۰۱ – ۱۴۰۴ (2022 – 2025)",
+            bullets: [
+              "انجام شبیه‌سازی‌های پیشرفته CFD جهت تحلیل جریان سیال و انتقال حرارت.",
+              "همکاری با تیم‌های میان‌رشته‌ای برای بهینه‌سازی طراحی محصولات.",
+              "بهره‌گیری از ANSYS Fluent و OpenFOAM برای مدل‌سازی‌های پیچیده.",
+              "تهیه گزارش‌های فنی و ارائه نتایج به کارفرمایان و ذی‌نفعان."
+            ]
+          },
+          {
+            role: "مشاور فریلنس CFD و مهندسی شیمی",
+            org: "مشاور مستقل",
+            period: "۱۴۰۲ – اکنون (2023 – Present)",
+            bullets: [
+              "اجرای شبیه‌سازی‌های CFD و مدل‌سازی فرآیندهای شیمیایی برای پروژه‌های متنوع کارفرمایان.",
+              "طراحی و بهینه‌سازی راکتورهای شیمیایی، مبدل‌های حرارتی و سیستم‌های سیالاتی با ANSYS Fluent و MATLAB.",
+              "ارائه راهکارهای فنی برای چالش‌های بهینه‌سازی فرآیند، دینامیک سیالات و انتقال حرارت."
+            ]
+          },
+          {
+            role: "دستیار آموزشی درس مکانیک سیالات",
+            org: "دانشگاه علم و صنعت ایران (IUST)، تهران، ایران",
+            period: "۱۴۰۳ – ۱۴۰۴ (2024 – 2025)",
+            bullets: [
+              "همکاری با دکتر هاشم‌آبادی در ارائه درس مکانیک سیالات برای دانشجویان کارشناسی.",
+              "تصحیح تکالیف و امتحانات و ارائه بازخورد سازنده به دانشجویان.",
+              "پشتیبانی از دانشجویان در درک مفاهیم پیچیده مانند دینامیک سیالات، معادله برنولی و مدل‌سازی توربولانس."
+            ]
+          },
+          {
+            role: "مدرس آنلاین دروس مهندسی شیمی",
+            org: "آموزش مجازی",
+            period: "۱۴۰۳ – اکنون (2024 – Present)",
+            bullets: [
+              "برگزاری کلاس‌های آنلاین در دروس اصلی مهندسی شیمی شامل ترمودینامیک، انتقال جرم و کنترل فرآیند.",
+              "تدوین جزوات و تمرین‌های اختصاصی برای ارتقای درک مفهومی دانشجویان.",
+              "ارائه مشاوره و راهنمایی فردی به دانشجویان جهت دستیابی به موفقیت تحصیلی."
+            ]
+          }
+        ],
+        research: [
+          {
+            title: "شبیه‌سازی CFD یک گراویتومتر گاز",
+            tag: "هجدهمین کنگره مهندسی شیمی",
+            desc: "برگزیده به عنوان مقاله برتر برای ارائه شفاهی.",
+            supervisor: "دکتر سید حسن هاشم‌آبادی",
+            hasRG: true
+          },
+          {
+            title: "دستیار پژوهشی — جداسازی نانوپلاستیک‌ها",
+            tag: "دانشگاه علم و صنعت ایران",
+            desc: "توسعه و پیاده‌سازی یک فرآیند نوین برای جداسازی نانوپلاستیک‌ها با استفاده از کربن فعال مغناطیسی جهت پالایش زیست‌محیطی.",
+            supervisor: "دکتر ک. دشتیان",
+            hasRG: false
+          },
+          {
+            title: "دستیار آموزشی درس مکانیک سیالات (TA)",
+            tag: "آموزش دوره کارشناسی",
+            desc: "همکاری در ارائه درس و محتوای آموزشی مکانیک سیالات کارشناسی؛ برگزاری جلسات هفتگی حل تمرین شامل استاتیک و دینامیک سیالات، معادله برنولی و مدل‌سازی توربولانس.",
+            supervisor: "دکتر سید حسن هاشم‌آبادی",
+            hasRG: false
+          },
+          {
+            title: "پروژه پایانی کارشناسی",
+            tag: "جریان چندفازی و CFD",
+            desc: "روش نوین اندازه‌گیری چگالی گاز، ویسکوزیته مایع و کشش سطحی در جریان چندفازی به همراه شبیه‌سازی‌های CFD.",
+            supervisor: "دکتر سید حسن هاشم‌آبادی",
+            hasRG: false
+          }
+        ],
+        awards: [
+          "رتبه اول در میان دانشجویان کارشناسی مهندسی شیمی دانشگاه علم و صنعت ایران (معدل ۱۸.۶۱ از ۲۰ – ۳.۹۳ از ۴.۰).",
+          "رتبه هفتم در بیست و نهمین المپیاد ملی دانشجویی مهندسی شیمی.",
+          "رتبه یازدهم در سی‌امین المپیاد ملی دانشجویی مهندسی شیمی.",
+          "رتبه چهارم در مسابقه 3MT (ارائه پایان‌نامه در ۳ دقیقه).",
+          "رتبه دوم در ششمین مسابقه پوستر کارآموزی دانشگاه علم و صنعت ایران.",
+          "شناخته‌شده به عنوان دانشجوی برتر شاغل در صنعت دارای مقاله علمی منتشرشده در دوره کارشناسی.",
+          "پذیرش مستقیم بدون کنکور در کارشناسی ارشد دانشگاه تهران (طراحی فرآیند) و دانشگاه شریف (بیوتکنولوژی)."
+        ],
+        skills: [
+          {
+            id: "cfd",
+            label: "CFD و CAD",
+            items: ["مبانی شبیه‌سازی CFD", "ANSYS Fluent", "COMSOL", "OpenFOAM", "DesignModeler", "SpaceClaim", "SolidWorks"]
+          },
+          {
+            id: "process",
+            label: "فرآیند و طراحی",
+            items: ["Aspen HYSYS", "Aspen Adsorption", "PFD & P&ID", "کنترل فرآیند"]
+          },
+          {
+            id: "prog",
+            label: "برنامه‌نویسی و هوش مصنوعی",
+            items: ["MATLAB", "برنامه‌نویسی Python", "نوشتن UDF", "MLP"]
+          },
+          {
+            id: "data",
+            label: "داده و تحلیل",
+            items: ["OriginPro", "پردازش تصویر", "تحلیل داده", "داده و اکسل"]
+          }
+        ],
+        references: [
+          {
+            name: "دکتر سید حسن هاشم‌آبادی",
+            title: "استاد تمام، دانشکده مهندسی شیمی، نفت و گاز",
+            institution: "دانشگاه علم و صنعت ایران، تهران، ایران",
+            email: "hashemabadi@iust.ac.ir"
+          }
+        ]
+      }
+    };
+
+    /* =========================================================================
+       2. STATE & HELPERS
+       ========================================================================= */
+    let currentLang = "en";
+    let activeSkillFilter = "all";
+    let deferredPrompt = null;
+    let editingLinkKey = null;
+
+    const $ = (sel) => document.querySelector(sel);
+    const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+    function showToast(msg) {
+      const box = document.createElement("div");
+      box.className = "px-4 py-2 rounded-full bg-navy text-white dark:bg-white dark:text-slate-900 text-xs font-semibold shadow-lg transition-all duration-300 opacity-0 translate-y-2";
+      box.textContent = msg;
+      $("#toast-container").appendChild(box);
+      requestAnimationFrame(() => {
+        box.classList.remove("opacity-0", "translate-y-2");
+      });
+      setTimeout(() => {
+        box.classList.add("opacity-0", "translate-y-2");
+        setTimeout(() => box.remove(), 300);
+      }, 2200);
+    }
+
+    function copyText(text, label) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+        showToast((currentLang === "fa" ? "کپی شد: " : "Copied: ") + (label || text));
+      } catch (e) {
+        showToast(currentLang === "fa" ? "خطا در کپی" : "Copy failed");
+      }
+    }
+
+    /* =========================================================================
+       3. RENDER ENGINE
+       ========================================================================= */
+    function render() {
+      const d = RESUME_DATA[currentLang];
+      const isFA = currentLang === "fa";
+
+      document.documentElement.lang = currentLang;
+      document.documentElement.dir = isFA ? "rtl" : "ltr";
+      $("#lang-label").textContent = isFA ? "EN" : "FA";
+
+      // Update static i18n labels
+      $$("[data-i18n]").forEach((el) => {
+        const key = el.getAttribute("data-i18n");
+        if (d.ui[key]) el.textContent = d.ui[key];
+      });
+
+      // Nav & Hero
+      $("#nav-name").textContent = d.name;
+      $("#hero-name").textContent = d.name;
+      $("#hero-headline").textContent = d.headline;
+      $("#hero-location").textContent = d.location;
+      updateLinkedInBadge();
+
+      // KPIs
+      $("#kpis").innerHTML = d.kpis.map(k => `
+        <div class="print-kpi rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 p-4">
+          <div class="text-base sm:text-lg font-extrabold text-navy dark:text-white tracking-tight">${k.value}</div>
+          <div class="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400 mt-1 leading-snug">${k.label}</div>
+        </div>
+      `).join("");
+
+      // Summary
+      $("#summary-text").textContent = d.summary;
+
+      // Education
+      $("#education-list").innerHTML = d.education.map(ed => `
+        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+          <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-1">
+            <div>
+              <h3 class="text-sm font-bold text-navy dark:text-white">${ed.degree}</h3>
+              <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-0.5">${ed.school}</p>
+            </div>
+            <span class="print-badge inline-block self-start px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-300 shrink-0">${ed.period}</span>
+          </div>
+          ${ed.meta ? `<div class="mt-2 inline-block px-2.5 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/40 text-steel dark:text-sky-300 text-xs font-semibold">${ed.meta}</div>` : ""}
+        </div>
+      `).join("");
+
+      // Research Interests
+      $("#interests-grid").innerHTML = d.interests.map(item => `
+        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900 px-3.5 py-2.5 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 flex items-center gap-2.5">
+          <span class="w-1.5 h-1.5 rounded-full bg-steel shrink-0"></span>
+          <span>${item}</span>
+        </div>
+      `).join("");
+
+      // Work Experience Timeline
+      $("#experience-list").innerHTML = d.experience.map(exp => `
+        <div class="relative">
+          <span class="timeline-dot absolute -start-[31px] top-1.5 w-3 h-3 rounded-full bg-steel border-2 border-white dark:border-slate-950"></span>
+          <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5">
+            <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-1 mb-2">
+              <div>
+                <h3 class="text-sm sm:text-base font-bold text-navy dark:text-white">${exp.role}</h3>
+                <p class="text-xs sm:text-sm text-steel dark:text-sky-400 font-medium">${exp.org}</p>
+              </div>
+              <span class="print-badge inline-block self-start px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-300 shrink-0">${exp.period}</span>
+            </div>
+            <ul class="list-disc ps-5 space-y-1 text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+              ${exp.bullets.map(b => `<li>${b}</li>`).join("")}
+            </ul>
+          </div>
+        </div>
+      `).join("");
+
+      // Technical & Research Experience
+      const rgText = RESUME_DATA.links.researchgate ? "ResearchGate ↗" : `ResearchGate ${d.ui.addUrlSuffix}`;
+      $("#research-grid").innerHTML = d.research.map(r => `
+        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col justify-between gap-3">
+          <div>
+            <span class="print-badge inline-block px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-2">${r.tag}</span>
+            <h3 class="text-sm font-bold text-navy dark:text-white">${r.title}</h3>
+            <p class="text-xs sm:text-sm text-slate-700 dark:text-slate-300 mt-1.5 leading-relaxed">${r.desc}</p>
+          </div>
+          <div class="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span class="text-slate-500 dark:text-slate-400"><strong class="text-slate-700 dark:text-slate-200">${d.ui.supervisorLabel}:</strong> ${r.supervisor}</span>
+            ${r.hasRG ? `<button type="button" class="rg-btn px-2 py-0.5 rounded border border-dashed border-steel/50 text-steel dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 font-medium text-[11px]">${rgText}</button>` : ""}
+          </div>
+        </div>
+      `).join("");
+
+      $$(".rg-btn").forEach(btn => {
+        btn.addEventListener("click", () => handleExternalPlaceholder("researchgate", "ResearchGate"));
+      });
+
+      // Awards
+      $("#awards-list").innerHTML = d.awards.map((a, i) => `
+        <li class="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900 p-3.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300 flex items-start gap-3">
+          <span class="w-6 h-6 rounded-lg bg-navy/10 dark:bg-steel/20 text-navy dark:text-sky-300 text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">${i + 1}</span>
+          <span class="leading-relaxed">${a}</span>
+        </li>
+      `).join("");
+
+      // Skills Filter Chips & Grid
+      renderSkills();
+
+      // References
+      $("#references-list").innerHTML = d.references.map(ref => `
+        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 class="text-sm sm:text-base font-bold text-navy dark:text-white">${ref.name}</h3>
+            <p class="text-xs sm:text-sm text-slate-700 dark:text-slate-300 mt-0.5">${ref.title}</p>
+            <p class="text-xs text-slate-500 dark:text-slate-400">${ref.institution}</p>
+          </div>
+          <div class="flex items-center gap-1.5 text-xs sm:text-sm" dir="ltr">
+            <a href="mailto:${ref.email}" class="text-steel dark:text-sky-400 font-medium hover:underline">${ref.email}</a>
+            <button type="button" class="copy-btn p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 hover:text-navy dark:hover:text-white" data-copy="${ref.email}" title="Copy email">
+              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            </button>
+          </div>
+        </div>
+      `).join("");
+
+      // Bind copy buttons
+      $$(".copy-btn").forEach(btn => {
+        btn.onclick = () => copyText(btn.getAttribute("data-copy"));
+      });
+
+      updateOnlineStatus();
+    }
+
+    function renderSkills() {
+      const d = RESUME_DATA[currentLang];
+      const filters = [{ id: "all", label: d.ui.allSkills }, ...d.skills.map(s => ({ id: s.id, label: s.label }))];
+
+      $("#skill-filters").innerHTML = filters.map(f => {
+        const active = activeSkillFilter === f.id;
+        return `<button type="button" data-filter="${f.id}" class="px-2.5 py-1 rounded-full font-medium transition-colors ${active ? "bg-navy text-white dark:bg-steel" : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"}">${f.label}</button>`;
+      }).join("");
+
+      $$("#skill-filters button").forEach(btn => {
+        btn.addEventListener("click", () => {
+          activeSkillFilter = btn.getAttribute("data-filter");
+          renderSkills();
+        });
+      });
+
+      const list = activeSkillFilter === "all" ? d.skills : d.skills.filter(s => s.id === activeSkillFilter);
+      $("#skills-grid").innerHTML = list.map(group => `
+        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+          <h3 class="text-xs font-bold uppercase tracking-wider text-steel dark:text-sky-400 mb-3">${group.label}</h3>
+          <div class="flex flex-wrap gap-2">
+            ${group.items.map(it => `<span class="print-badge px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200">${it}</span>`).join("")}
+          </div>
+        </div>
+      `).join("");
+    }
+
+    function updateLinkedInBadge() {
+      const d = RESUME_DATA[currentLang];
+      const lbl = $("#linkedin-label");
+      lbl.textContent = RESUME_DATA.links.linkedin ? "LinkedIn ↗" : `LinkedIn ${d.ui.addUrlSuffix}`;
+    }
+
+    function handleExternalPlaceholder(key, label) {
+      const existing = RESUME_DATA.links[key];
+      if (existing) {
+        window.open(existing, "_blank", "noopener");
+        return;
+      }
+      editingLinkKey = key;
+      $("#link-tip-title").textContent = currentLang === "fa" ? `افزودن لینک ${label}` : `Add ${label} URL`;
+      $("#link-tip-input").value = "";
+      openModal("#link-tip-modal");
+    }
+
+    /* =========================================================================
+       4. MODALS, QR GENERATOR & SHARE
+       ========================================================================= */
+    function openModal(sel) {
+      $(sel).classList.add("open");
+    }
+    function closeAllModals() {
+      $$(".modal-backdrop").forEach(m => m.classList.remove("open"));
+    }
+
+    // Minimal deterministic QR-style SVG fallback + external API with graceful fallback
+    function renderQRCode(url) {
+      const box = $("#qr-code-box");
+      const safeUrl = encodeURIComponent(url || window.location.href);
+      const img = new Image();
+      img.alt = "QR Code";
+      img.className = "w-36 h-36 rounded-lg";
+      img.onload = () => {
+        box.innerHTML = "";
+        box.appendChild(img);
+      };
+      img.onerror = () => {
+        // Pure-SVG offline fallback
+        box.innerHTML = `
+          <svg viewBox="0 0 120 120" class="w-36 h-36 rounded-lg border border-slate-200 p-2 bg-white">
+            <rect x="6" y="6" width="30" height="30" fill="#0F2942"/><rect x="12" y="12" width="18" height="18" fill="#FFF"/><rect x="16" y="16" width="10" height="10" fill="#0F2942"/>
+            <rect x="84" y="6" width="30" height="30" fill="#0F2942"/><rect x="90" y="12" width="18" height="18" fill="#FFF"/><rect x="94" y="16" width="10" height="10" fill="#0F2942"/>
+            <rect x="6" y="84" width="30" height="30" fill="#0F2942"/><rect x="12" y="90" width="18" height="18" fill="#FFF"/><rect x="16" y="94" width="10" height="10" fill="#0F2942"/>
+            <text x="60" y="65" text-anchor="middle" font-family="Inter,sans-serif" font-size="14" font-weight="800" fill="#0369A1">AJ</text>
+            <text x="60" y="80" text-anchor="middle" font-family="Inter,sans-serif" font-size="7" fill="#64748B">OFFLINE</text>
+          </svg>
+        `;
+      };
+      img.src = `https://api.qrserver.com/v1/create-qr-code/?size=180x180&color=0F2942&bgcolor=FFFFFF&data=${safeUrl}`;
+
+      // Update social share links
+      const msg = encodeURIComponent(`Arash Jalilzade — Chemical Engineer & CFD Portfolio\n${url}`);
+      $("#share-whatsapp").href = `https://wa.me/?text=${msg}`;
+      $("#share-telegram").href = `https://t.me/share/url?url=${safeUrl}&text=${encodeURIComponent("Arash Jalilzade — Digital Resume")}`;
+      $("#share-linkedin").href = `https://www.linkedin.com/sharing/share-offsite/?url=${safeUrl}`;
+      $("#share-email").href = `mailto:?subject=${encodeURIComponent("Arash Jalilzade — CV")}&body=${msg}`;
+    }
+
+    async function handleShare() {
+      const url = window.location.href;
+      if (navigator.share) {
+        try {
+          await navigator.share({
+            title: "Arash Jalilzade — Digital Resume",
+            text: "Chemical Engineering / Process Design | CFD & Process Engineer",
+            url
+          });
+          return;
+        } catch (e) {
+          // User cancelled or blocked — fall back to modal
+        }
+      }
+      $("#qr-url-input").value = url;
+      renderQRCode(url);
+      openModal("#share-modal");
+    }
+
+    /* =========================================================================
+       5. vCARD (.vcf) & PWA DEPLOY KIT DOWNLOADS
+       ========================================================================= */
+    function triggerDownload(filename, content, mime) {
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast((currentLang === "fa" ? "دانلود شد: " : "Downloaded: ") + filename);
+    }
+
+    function downloadVCard() {
+      const vcf = [
+        "BEGIN:VCARD",
+        "VERSION:3.0",
+        "N:Jalilzade;Arash;;;",
+        "FN:Arash Jalilzade",
+        "TITLE:M.Sc. Student in Chemical Engineering (Process Design) | CFD Engineer",
+        "ORG:University of Tehran",
+        "TEL;TYPE=CELL:+989359906248",
+        "EMAIL;TYPE=INTERNET:arashjalilzade71@gmail.com",
+        "ADR;TYPE=HOME:;;Tehran;;;Iran",
+        "END:VCARD"
+      ].join("\r\n");
+      triggerDownload("Arash_Jalilzade.vcf", vcf, "text/vcard;charset=utf-8");
+    }
+
+    const ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="108" fill="#0F2942"/>
+  <path d="M40 340 C140 260, 220 380, 320 300 S440 260, 480 290" fill="none" stroke="#0369A1" stroke-width="18" opacity="0.45"/>
+  <path d="M40 380 C160 310, 240 420, 340 340 S450 300, 480 330" fill="none" stroke="#38BDF8" stroke-width="10" opacity="0.3"/>
+  <text x="256" y="315" font-family="Inter,Arial,sans-serif" font-size="210" font-weight="800" fill="#FFFFFF" text-anchor="middle" letter-spacing="-8">AJ</text>
+</svg>`;
+
+    const MANIFEST_JSON = JSON.stringify({
+      name: "Arash Jalilzade — CV",
+      short_name: "AJ Resume",
+      description: "Chemical Engineering / Process Design | CFD & Process Engineer",
+      start_url: ".",
+      display: "standalone",
+      background_color: "#FFFFFF",
+      theme_color: "#0F2942",
+      icons: [
+        { src: "./icon.svg", sizes: "192x192 512x512", type: "image/svg+xml", purpose: "any maskable" }
+      ]
+    }, null, 2);
+
+    const SW_JS = `const CACHE_NAME = 'aj-resume-v1';
+const ASSETS = ['./', './index.html', './manifest.json', './icon.svg'];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS)).then(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+    ).then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET') return;
+  event.respondWith(
+    caches.match(event.request).then((cached) => {
+      return cached || fetch(event.request).then((resp) => {
+        if (resp && resp.status === 200 && resp.type === 'basic') {
+          const clone = resp.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+        }
+        return resp;
+      }).catch(() => caches.match('./index.html'));
+    })
+  );
+});`;
+
+    /* =========================================================================
+       6. INLINE PWA MANIFEST, SAFE SERVICE WORKER & ONLINE/OFFLINE STATUS
+       ========================================================================= */
+    function initPWA() {
+      // Attach dynamic inline Manifest via Blob URL
+      try {
+        const iconDataUri = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(ICON_SVG);
+        const manifestObj = {
+          name: "Arash Jalilzade — CV",
+          short_name: "AJ Resume",
+          display: "standalone",
+          start_url: ".",
+          theme_color: "#0F2942",
+          background_color: "#FFFFFF",
+          icons: [{ src: iconDataUri, sizes: "192x192 512x512", type: "image/svg+xml", purpose: "any maskable" }]
+        };
+        const blob = new Blob([JSON.stringify(manifestObj)], { type: "application/manifest+json" });
+        const link = document.createElement("link");
+        link.rel = "manifest";
+        link.href = URL.createObjectURL(blob);
+        document.head.appendChild(link);
+      } catch (e) { /* silently ignore */ }
+
+      // Safe Service Worker registration (sandbox-friendly)
+      if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
+        navigator.serviceWorker.register("./sw.js").catch(() => {
+          // Silently ignore in sandboxed preview environments where ./sw.js does not exist
+        });
+      }
+
+      // Hook install prompt
+      window.addEventListener("beforeinstallprompt", (e) => {
+        e.preventDefault();
+        deferredPrompt = e;
+      });
+    }
+
+    function updateOnlineStatus() {
+      const online = navigator.onLine;
+      const dot = $("#status-dot");
+      const txt = $("#status-text");
+      const d = RESUME_DATA[currentLang].ui;
+      if (online) {
+        dot.className = "w-1.5 h-1.5 rounded-full bg-emerald-500";
+        txt.textContent = d.online;
+      } else {
+        dot.className = "w-1.5 h-1.5 rounded-full bg-amber-500";
+        txt.textContent = d.offline;
+      }
+    }
+
+    async function handleInstallClick() {
+      if (deferredPrompt) {
+        try {
+          deferredPrompt.prompt();
+          await deferredPrompt.userChoice;
+          deferredPrompt = null;
+          return;
+        } catch (e) { /* fallback to modal */ }
+      }
+      openModal("#install-modal");
+    }
+
+    /* =========================================================================
+       7. INITIALIZATION & EVENT BINDINGS
+       ========================================================================= */
+    document.addEventListener("DOMContentLoaded", () => {
+      // Theme init
+      if (localStorage.getItem("aj_theme") === "dark") {
+        document.documentElement.classList.add("dark");
+      }
+
+      initPWA();
+      render();
+
+      // Language switch
+      $("#lang-toggle").addEventListener("click", () => {
+        currentLang = currentLang === "en" ? "fa" : "en";
+        render();
+      });
+
+      // Theme switch
+      $("#theme-toggle").addEventListener("click", () => {
+        const isDark = document.documentElement.classList.toggle("dark");
+        localStorage.setItem("aj_theme", isDark ? "dark" : "light");
+      });
+
+      // Mobile menu
+      $("#mobile-menu-btn").addEventListener("click", () => {
+        $("#mobile-menu").classList.toggle("hidden");
+      });
+      $$(".mobile-nav-item").forEach(a => {
+        a.addEventListener("click", () => $("#mobile-menu").classList.add("hidden"));
+      });
+
+      // Buttons
+      $("#print-btn").addEventListener("click", () => window.print());
+      $("#vcard-btn").addEventListener("click", downloadVCard);
+      $("#install-btn").addEventListener("click", handleInstallClick);
+      $("#mobile-install-btn").addEventListener("click", () => { $("#mobile-menu").classList.add("hidden"); handleInstallClick(); });
+      $("#open-share-btn").addEventListener("click", handleShare);
+      $("#tab-share-btn").addEventListener("click", handleShare);
+      $("#footer-share-link").addEventListener("click", handleShare);
+
+      const openDeploy = () => { $("#mobile-menu").classList.add("hidden"); openModal("#deploy-modal"); };
+      $("#open-deploy-btn").addEventListener("click", openDeploy);
+      $("#hero-deploy-btn").addEventListener("click", openDeploy);
+      $("#mobile-deploy-btn").addEventListener("click", openDeploy);
+      $("#footer-deploy-link").addEventListener("click", openDeploy);
+
+      // LinkedIn placeholder button
+      $("#linkedin-btn").addEventListener("click", () => handleExternalPlaceholder("linkedin", "LinkedIn"));
+
+      // Save temporary link from inline modal
+      $("#link-tip-save").addEventListener("click", () => {
+        const val = $("#link-tip-input").value.trim();
+        if (val && editingLinkKey) {
+          RESUME_DATA.links[editingLinkKey] = val.startsWith("http") ? val : "https://" + val;
+          render();
+          closeAllModals();
+          showToast(currentLang === "fa" ? "لینک ذخیره شد" : "Link saved for this session");
+        }
+      });
+
+      // Share Modal QR live update & copy
+      $("#qr-url-input").addEventListener("input", (e) => renderQRCode(e.target.value.trim()));
+      $("#copy-share-url").addEventListener("click", () => copyText($("#qr-url-input").value.trim(), "URL"));
+
+      // Deploy Kit Downloads
+      $("#dl-manifest").addEventListener("click", () => triggerDownload("manifest.json", MANIFEST_JSON, "application/manifest+json"));
+      $("#dl-sw").addEventListener("click", () => triggerDownload("sw.js", SW_JS, "application/javascript"));
+      $("#dl-icon").addEventListener("click", () => triggerDownload("icon.svg", ICON_SVG, "image/svg+xml"));
+      $("#dl-index").addEventListener("click", () => triggerDownload("index.html", "<!DOCTYPE html>\n" + document.documentElement.outerHTML, "text/html;charset=utf-8"));
+
+      // Close modals on backdrop or close btn
+      $$(".close-modal").forEach(btn => btn.addEventListener("click", closeAllModals));
+      $$(".modal-backdrop").forEach(bd => {
+        bd.addEventListener("click", (e) => {
+          if (e.target === bd) closeAllModals();
+        });
+      });
+
+      // Online / Offline listeners
+      window.addEventListener("online", updateOnlineStatus);
+      window.addEventListener("offline", updateOnlineStatus);
+    });
+  </script>
+
+</body></html>
